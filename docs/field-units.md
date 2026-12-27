@@ -20,7 +20,7 @@ Garmin's raw data mixes units, and some fields are named after a unit that Garmi
 
 Both dates are inclusive, and `end_date` defaults to today. Dates win over `days`. The answer then has a `window` with the dates that were used. A date in the wrong format, or a start after the end, gives an `error` instead of a list.
 
-`limit` (default 50, at most 200) counts from your newest activity, not from the start of the window. A window that lies further back than your newest `limit` activities therefore comes back incomplete or empty. For older periods, set `limit` to 200. To reach past your newest 200 activities, raise [`GARMIN_MAX_ACTIVITY_LIMIT`](configuration.md#tool-limits) as well.
+`limit` (default 50, at most 200) keeps the newest activities inside the window. If a window holds more than 200, split it, or raise [`GARMIN_MAX_ACTIVITY_LIMIT`](configuration.md#tool-limits). At most 2,000 activities are searched, counted from your newest one.
 
 ## Activities
 

@@ -289,6 +289,7 @@ def _activities_paged(
     page_size: int = 200,
     stop_before: str | None = None,
     max_pages: int = 10,
+    skip_after: str | None = None,
 ) -> list[dict[str, Any]]:
     """Walk Garmin's activity pages — a single call is capped around 200 items.
 
@@ -297,8 +298,9 @@ def _activities_paged(
 
     `stop_before` (YYYY-MM-DD) stops paging once a page reaches past that date, which
     is what makes an explicit `start_date` window usable: the newest N activities may
-    all be newer than the window being asked for. `max_pages` keeps a runaway loop
-    from hammering the API.
+    all be newer than the window being asked for. `skip_after` leaves out activities
+    past the end of that window before `max_items` is applied, so newer activities do
+    not use up the limit. `max_pages` keeps a runaway loop from hammering the API.
     """
     if max_items <= 0:
         return []
@@ -308,7 +310,11 @@ def _activities_paged(
         page = _activities_raw(page_size, errors, start=start)
         if not page:
             break
-        out.extend(page)
+        out.extend(
+            item
+            for item in page
+            if not skip_after or (item.get("startTimeLocal") or "")[:10] <= skip_after
+        )
         if len(page) < page_size:
             break
         if stop_before:
@@ -697,7 +703,9 @@ def _fetch_recent_activities(
         lower = date_range_iso(days)[-1]
         upper = ""
     activities = []
-    for item in _activities_paged(max_items, errors, stop_before=lower if start_date else None):
+    for item in _activities_paged(
+        max_items, errors, stop_before=lower if start_date else None, skip_after=upper or None
+    ):
         started = item.get("startTimeLocal") or ""
         day = started[:10]
         if not day or day < lower:
@@ -769,8 +777,8 @@ def get_recent_activities(
     """Recent Garmin activities with normalized sport-aware summary fields.
 
     Pass start_date/end_date for a specific historical window (both inclusive);
-    otherwise the `days` lookback is used. Explicit dates make a past window
-    queryable without pulling every newer activity first.
+    otherwise the `days` lookback is used. `limit` keeps the newest activities
+    inside the window.
     """
     safe_limit = max(1, min(limit, MAX_ACTIVITY_LIMIT))
     safe_days = max(1, min(days, MAX_DAYS_ACTIVITIES))
@@ -1606,7 +1614,7 @@ def _safe_section(fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
 
 _PERSONAL_ONLY_HINT = (
     "This tool needs the official Garmin Personal API. Set GARMIN_PERSONAL_API_KEY "
-    "(create one at https://connect.garmin.com/app/auth/settings/personalApiToken) and "
+    "(create one at https://connect.garmin.com/app/settings/personalApiToken) and "
     "GARMIN_AUTH_MODE=personal, then restart the server. See docs/personal-api.md."
 )
 
