@@ -139,6 +139,10 @@ class UnavailableBackend:
     def close(self) -> None:
         return None
 
+    @property
+    def connected(self) -> bool:
+        return False
+
     def __getattr__(self, name: str) -> Any:
         if name.startswith("_") or not PersonalApiBackend.offers(name):
             raise AttributeError(name)
@@ -187,6 +191,10 @@ class ReconnectingBackend(UnavailableBackend):
     @property
     def display_name(self) -> str | None:
         return getattr(self._backend, "display_name", None)
+
+    @property
+    def connected(self) -> bool:
+        return self._backend is not None
 
     def close(self) -> None:
         with self._lock:
@@ -269,6 +277,14 @@ class HybridBackend:
     def __init__(self, personal: Any, unofficial: Any) -> None:
         self._personal = personal
         self._unofficial = unofficial
+
+    @property
+    def personal_outage(self) -> str | None:
+        """Why the official backend is out right now, or None while it is serving."""
+        personal = self._personal
+        if isinstance(personal, UnavailableBackend) and not personal.connected:
+            return personal.reason
+        return None
 
     @property
     def supports_derived_metrics(self) -> bool:

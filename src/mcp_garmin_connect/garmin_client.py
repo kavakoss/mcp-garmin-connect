@@ -84,6 +84,7 @@ class GarminClientManager:
         client = self.build_client(allow_interactive_mfa=allow_interactive_mfa)
         try:
             client.login(self.token_store)
+            self._protect_token_cache()
             return client
         except Exception as exc:
             if type(exc).__name__ not in _AUTH_ERROR_NAMES or not self.token_cache_present():
@@ -94,7 +95,19 @@ class GarminClientManager:
                 client.login(self.token_store)
             except Exception as retry_exc:
                 raise self._map_error(retry_exc) from retry_exc
+            self._protect_token_cache()
             return client
+
+    def _protect_token_cache(self) -> None:
+        """Owner-only access: garminconnect writes its tokens with the default umask."""
+        for name in _TOKEN_CACHE_FILES:
+            path = os.path.join(self.token_store, name)
+            try:
+                os.chmod(path, 0o600)
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                log.warning("Could not restrict access to %s: %s", path, exc)
 
     def login_personal(self) -> Any:
         """Authenticate with the official Garmin Connect Personal API.

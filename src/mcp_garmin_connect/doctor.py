@@ -77,9 +77,15 @@ def run_checks(include_live: bool = False) -> list[Check]:
         )
         if include_live:
             try:
-                manager.login_hybrid()
+                outage = manager.login_hybrid().personal_outage
                 checks.append(
-                    Check("garmin-live-login", True, "hybrid backend: both backends reachable")
+                    Check(
+                        "garmin-live-login",
+                        outage is None,
+                        "hybrid backend: both backends reachable"
+                        if outage is None
+                        else f"email/password OK, but the Personal API is not: {outage}",
+                    )
                 )
             except Exception as exc:
                 checks.append(
