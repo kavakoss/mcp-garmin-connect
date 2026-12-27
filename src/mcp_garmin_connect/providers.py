@@ -221,7 +221,7 @@ class GeminiAgent(BaseToolCallingAgent):
                         "tools": gemini_tools(),
                         "tool_config": {
                             "function_calling_config": {
-                                "mode": "auto",
+                                "mode": "AUTO",
                             }
                         },
                     },
@@ -394,7 +394,9 @@ def gemini_tools() -> list[dict[str, Any]]:
                 {
                     "name": spec.name,
                     "description": spec.description,
-                    "parameters": tool_schema(spec),
+                    # Not `parameters`: that is an OpenAPI subset without
+                    # additionalProperties, which tool_schema() sets.
+                    "parametersJsonSchema": tool_schema(spec),
                 }
                 for spec in TOOL_SPECS
             ]
