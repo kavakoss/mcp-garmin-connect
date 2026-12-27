@@ -1,3 +1,49 @@
+# Changelog
+
+## 0.5.0 — unreleased
+
+### Added
+- **Claude Desktop extension.** Each GitHub release now has a
+  `mcp-garmin-connect-<version>.mcpb` file for Windows and macOS. It installs with a
+  double-click, asks for a Garmin Personal API key and needs no config file.
+- `get_sleep` returns `bedtime_local`, `wake_time_local` and the minutes of deep, light,
+  REM and awake time per night.
+- Every tool has a title and says whether it only reads. The server also tells the
+  model which tool to use for what.
+- Demo mode has laps for `get_activity_splits`.
+
+### Fixed
+- **Hybrid mode recovers by itself.** One failed token request at startup, for example a
+  `504`, disabled the official backend until the next restart. The server now signs in
+  again after a cool-down. A rejected key or password is still not retried.
+- **Hybrid mode starts without the email login.** When Garmin blocks it, the server runs
+  on the Personal API, and only Garmin-derived metrics are missing.
+- **An outage no longer deletes valid login tokens.** `garminconnect` reports any failed
+  profile request as an authentication error; the server then removed the tokens and
+  sent the password again, which led to a `429`.
+- `get_hrv_history`: `latest_ms` and `delta_vs_baseline_ms` used the oldest night of the
+  period instead of the newest.
+- `get_stress`: missing minutes were reported as 0. They are now `null`, and the
+  email/password backend fills them from Garmin's daily summary.
+- `get_recent_activities`: `limit` counted from the newest activity, so an older date
+  window could come back empty.
+- `garmin-mcp ask` rejected every provider except DeepSeek. The Gemini request format
+  was corrected from Google's documentation, but not tried against the live API.
+- MCP prompts no longer have a `template` argument that replaced their text.
+- `doctor --live` in hybrid mode says when one backend is signed out.
+- Login token files are readable by their owner only (macOS and Linux).
+- README images now show on PyPI.
+
+### Changed
+- **Missing values are `null`:** activity `duration`, `duration_min` and `fitness_age` no
+  longer fall back to 0 or to the actual age. Sleep stages are `null` for a night that
+  was entered by hand.
+- **`hr_drift.interpretation` is in English:** `stable`, `mild drift` or `high drift (...)`.
+  Update any code that compares the old Indonesian texts.
+- `GARMIN_PERSONAL_BATCH_DAYS` defaults to 28, as documented. The code used 35.
+- Requires `mcp` 1.14 or newer.
+- The README is shorter, and the reference material moved to `docs/`.
+
 ## 0.4.0 — 2026-10-28
 
 The Personal API is rate-limited far harder than the undocumented endpoints: a
@@ -36,8 +82,6 @@ per-day tool loops (30 calls for 30 days of RHR) blew that budget instantly, and
   MCP client lost all Garmin data until the key was rotated. Hybrid now degrades to
   email/password with a logged warning; shared reads fall back and personal-only
   tools report the reason instead of killing startup.
-
-# Changelog
 
 ## 0.3.1 — 2026-10-28
 

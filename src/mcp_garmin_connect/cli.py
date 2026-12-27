@@ -230,8 +230,6 @@ def _ask(
     max_tool_rounds: int,
     allow_external_health_data: bool,
 ) -> None:
-    if provider != "deepseek":
-        raise SystemExit(f"Unsupported provider: {provider}")
     if not allow_external_health_data:
         raise SystemExit(
             "Refusing to send Garmin health/activity data to an external LLM provider without "

@@ -26,3 +26,59 @@ jobs:
         run: uv run ruff check .
       - name: Test
         run: uv run pytest
+
+  bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate and pack the Claude Desktop extension
+        run: desktop/pack.sh dist
+      - name: Check that only the expected files are packed
+        run: |
+          unzip -l dist/*.mcpb
+          unexpected="$(unzip -Z1 dist/*.mcpb | grep -vxE \
+            'manifest\.json|icon\.png|LICENSE|README\.md|pyproject\.toml|uv\.lock|\.python-version|desktop/launch\.py|src/mcp_garmin_connect/[a-z_]+\.py' \
+            || true)"
+          if [ -n "$unexpected" ]; then
+            echo "::error::Unexpected files in the bundle: $unexpected"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-extension
+          path: dist/*.mcpb
+          if-no-files-found: error
+
+  bundle-run:
+    needs: bundle
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    env:
+      # A space in the path, as in Claude Desktop's "Claude Extensions" folder.
+      MCPB_BUNDLE_DIR: ${{ github.workspace }}/Claude Extensions/garmin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+        with:
+          # The version Claude Desktop downloads when the user has no uv.
+          version: "0.9.7"
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-extension
+          path: dist
+      - name: Unpack the extension
+        shell: bash
+        run: |
+          mkdir -p "$MCPB_BUNDLE_DIR"
+          # Not unzip: the Windows runners do not have it.
+          uv run --no-project --python 3.12 python -m zipfile -e dist/*.mcpb "$MCPB_BUNDLE_DIR"
+      - name: Install dependencies
+        run: uv sync --group dev --python 3.12
+      - name: Start the extension with the command from its manifest
+        run: uv run pytest tests/test_desktop_bundle.py

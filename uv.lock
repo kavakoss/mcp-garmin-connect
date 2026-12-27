@@ -604,7 +604,7 @@ wheels = [
 
 [[package]]
 name = "mcp-garmin-connect"
-version = "0.4.0"
+version = "0.5.0"
 source = { editable = "." }
 dependencies = [
     { name = "curl-cffi" },
@@ -628,7 +628,7 @@ requires-dist = [
     { name = "curl-cffi", specifier = ">=0.7,<1" },
     { name = "garminconnect", specifier = ">=0.3,<1" },
     { name = "httpx", specifier = ">=0.27,<1" },
-    { name = "mcp", specifier = ">=1.2,<2" },
+    { name = "mcp", specifier = ">=1.14,<2" },
     { name = "pydantic", specifier = ">=2,<3" },
     { name = "python-dotenv", specifier = ">=1.0,<2" },
 ]

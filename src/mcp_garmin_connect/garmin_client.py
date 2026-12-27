@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from collections.abc import Callable
 from datetime import date, timedelta
 from threading import BoundedSemaphore, Lock
@@ -9,7 +10,12 @@ from typing import Any
 
 from .cache import TTLCache
 from .config import Settings
-from .errors import GarminAuthError, GarminConnectionError, GarminRateLimitError
+from .errors import (
+    GarminAuthError,
+    GarminConnectionError,
+    GarminRateLimitError,
+    is_transient,
+)
 
 log = logging.getLogger("mcp-garmin-connect")
 
@@ -20,6 +26,31 @@ _RATE_LIMIT_ERROR_NAMES = {"GarminConnectTooManyRequestsError"}
 _PERSONAL_AUTH_ERROR_NAMES = {"PersonalApiAuthError"}
 _PERSONAL_RATE_LIMIT_NAMES = {"PersonalApiRateLimitError"}
 
+# One tool call can ask for the client dozens of times. After a failed login they
+# all get the same error for this long instead of each waiting for its own attempt.
+LOGIN_COOLDOWN_SECONDS = 15.0
+
+
+def _outage_behind(exc: Exception) -> Exception | None:
+    """The real error when garminconnect reports an outage as a failed login.
+
+    It calls every failed profile request an authentication error, also a timeout or
+    a 504. Taking that at its word would delete valid tokens and send the password
+    again, which Garmin then answers with a rate limit.
+    """
+    cause = exc.__cause__
+    if (
+        type(exc).__name__ not in _AUTH_ERROR_NAMES
+        or not str(exc).startswith("Failed to retrieve")
+        or cause is None
+        or type(cause).__name__ in _AUTH_ERROR_NAMES
+        or any(code in str(cause) for code in ("401", "403"))
+    ):
+        return None
+    if type(cause).__name__ in _RATE_LIMIT_ERROR_NAMES or "429" in str(cause):
+        return GarminRateLimitError("Garmin rate-limited the request. Wait a few minutes.")
+    return GarminConnectionError(f"Garmin connection failed: {exc} ({cause})")
+
 
 class GarminClientManager:
     def __init__(self, settings: Settings | None = None) -> None:
@@ -27,6 +58,9 @@ class GarminClientManager:
         self.cache = TTLCache(self.settings.cache_ttl_seconds)
         self._client: Any = None
         self._login_lock = Lock()
+        self._login_error: Exception | None = None
+        self._login_retry_at = 0.0
+        self._clock: Callable[[], float] = time.monotonic
         self._request_semaphore = BoundedSemaphore(max(1, self.settings.garmin_max_concurrency))
         # Which backend filled each cached endpoint, so a cache hit can still be
         # attributed to a backend (hybrid mode reports per-section data_source).
@@ -71,8 +105,12 @@ class GarminClientManager:
         client = self.build_client(allow_interactive_mfa=allow_interactive_mfa)
         try:
             client.login(self.token_store)
+            self._protect_token_cache()
             return client
         except Exception as exc:
+            outage = _outage_behind(exc)
+            if outage is not None:
+                raise outage from exc
             if type(exc).__name__ not in _AUTH_ERROR_NAMES or not self.token_cache_present():
                 raise self._map_error(exc) from exc
             self.clear_token_cache()
@@ -81,7 +119,19 @@ class GarminClientManager:
                 client.login(self.token_store)
             except Exception as retry_exc:
                 raise self._map_error(retry_exc) from retry_exc
+            self._protect_token_cache()
             return client
+
+    def _protect_token_cache(self) -> None:
+        """Owner-only access: garminconnect writes its tokens with the default umask."""
+        for name in _TOKEN_CACHE_FILES:
+            path = os.path.join(self.token_store, name)
+            try:
+                os.chmod(path, 0o600)
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                log.warning("Could not restrict access to %s: %s", path, exc)
 
     def login_personal(self) -> Any:
         """Authenticate with the official Garmin Connect Personal API.
@@ -106,28 +156,72 @@ class GarminClientManager:
             batch_days=self.settings.garmin_personal_batch_days,
             batch_ttl_seconds=self.settings.garmin_personal_batch_ttl_seconds,
         )
-        backend.get_user_profile()  # fail fast on an expired or revoked key
+        try:
+            backend.get_user_profile()  # fail fast on an expired or revoked key
+        except Exception:
+            authenticator.close()
+            raise
         log.info("Garmin Personal API authenticated (official backend)")
         return backend
 
     def login_hybrid(self) -> Any:
         """Run both backends and route each call to the one that owns the data.
 
-        A broken Personal API key must not take the whole server down: someone
-        whose key expired overnight should still get their derived metrics while
-        they rotate it. The personal half is replaced by a stub that raises a
-        recorded, explicit error, so shared reads fall back and personal-only
-        tools say why.
+        One broken login must not take the whole server down: someone whose key
+        expired overnight should still get their derived metrics while they rotate
+        it, and a blocked email login should not cost them their sleep data. The
+        missing half is replaced by a stub that raises a recorded, explicit error, so
+        shared reads fall back and the other tools say why. After a transient failure
+        (outage, rate limit, timeout) that stub logs in again later; a rejected key or
+        password stays out until the restart that replacing it needs anyway.
         """
-        from .hybrid import HybridBackend, UnavailableBackend
+        from garminconnect import Garmin
+
+        from .hybrid import (
+            HybridBackend,
+            ReconnectingBackend,
+            ReconnectingEmailBackend,
+            UnavailableBackend,
+        )
 
         try:
             personal: Any = self.login_personal()
         except Exception as exc:  # noqa: BLE001 - availability beats purity here
-            reason = f"{type(exc).__name__}: {exc}"
-            log.warning("Personal API unavailable, continuing with email/password only: %s", reason)
-            personal = UnavailableBackend("personal", reason)
-        unofficial = self.login(allow_interactive_mfa=False)
+            if is_transient(exc):
+                personal = ReconnectingBackend(
+                    "personal", exc, self.login_personal, clock=self._clock
+                )
+            else:
+                personal = UnavailableBackend("personal", f"{type(exc).__name__}: {exc}")
+            log.warning(
+                "Personal API unavailable, continuing with email/password only: %s",
+                personal.reason,
+            )
+        try:
+            unofficial: Any = self.login(allow_interactive_mfa=False)
+        except Exception as exc:  # noqa: BLE001 - same trade-off as above
+            if isinstance(personal, UnavailableBackend):
+                raise  # nothing left to serve from
+
+            def offers(name: str) -> bool:
+                return hasattr(Garmin, name)
+
+            if is_transient(exc):
+                unofficial = ReconnectingEmailBackend(
+                    "unofficial",
+                    exc,
+                    lambda: self.login(allow_interactive_mfa=False),
+                    offers=offers,
+                    clock=self._clock,
+                )
+            else:
+                unofficial = UnavailableBackend(
+                    "unofficial", f"{type(exc).__name__}: {exc}", offers
+                )
+            log.warning(
+                "Garmin email login failed, continuing with the Personal API only: %s",
+                unofficial.reason,
+            )
         log.info("Garmin hybrid backend active (official Personal API + email/password)")
         return HybridBackend(personal=personal, unofficial=unofficial)
 
@@ -135,22 +229,31 @@ class GarminClientManager:
         if self._client is None:
             with self._login_lock:
                 if self._client is None:
-                    mode = self.settings.resolved_auth_mode()
-                    if mode == "demo":
-                        from .demo import DemoGarmin
-
-                        self._client = DemoGarmin()
-                        log.info("Garmin demo mode active: fictional data, no credentials used")
-                    elif mode == "personal":
-                        self._client = self.login_personal()
-                    elif mode == "hybrid":
-                        self._client = self.login_hybrid()
-                    else:
-                        self._client = self.login(allow_interactive_mfa=False)
-                        log.info(
-                            "Garmin client authenticated with token cache: %s", self.token_store
-                        )
+                    if self._login_error is not None and self._clock() < self._login_retry_at:
+                        raise self._login_error.with_traceback(None)
+                    try:
+                        self._client = self._login_for_mode()
+                    except Exception as exc:
+                        self._login_error = exc
+                        self._login_retry_at = self._clock() + LOGIN_COOLDOWN_SECONDS
+                        raise
+                    self._login_error = None
         return self._client
+
+    def _login_for_mode(self) -> Any:
+        mode = self.settings.resolved_auth_mode()
+        if mode == "demo":
+            from .demo import DemoGarmin
+
+            log.info("Garmin demo mode active: fictional data, no credentials used")
+            return DemoGarmin()
+        if mode == "personal":
+            return self.login_personal()
+        if mode == "hybrid":
+            return self.login_hybrid()
+        client = self.login(allow_interactive_mfa=False)
+        log.info("Garmin client authenticated with token cache: %s", self.token_store)
+        return client
 
     def cached(self, key: str, factory: Callable[[], Any]) -> Any:
         return self.cache.get_or_set(key, factory)

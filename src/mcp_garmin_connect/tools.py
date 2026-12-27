@@ -7,11 +7,14 @@ from collections import defaultdict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from threading import Event
 from typing import Annotated, Any
 
 from pydantic import Field
 
 from .config import MAX_ACTIVITY_LIMIT, MAX_DAYS_ACTIVITIES, MAX_DAYS_HEALTH
+from .errors import GarminAuthError, GarminRateLimitError
 from .garmin_client import date_range_iso, get_manager, today_iso
 from .hybrid import capture_call
 from .normalizers import (
@@ -167,6 +170,58 @@ def _stress_day(day: str, errors: ErrorList | None = None) -> dict[str, Any]:
     return raw if isinstance(raw, dict) else {}
 
 
+_STRESS_DURATION_KEYS = (
+    "restStressDuration",
+    "lowStressDuration",
+    "mediumStressDuration",
+    "highStressDuration",
+    "activityStressDuration",
+)
+
+
+def _fill_stress_durations(
+    dates: list[str], days: list[dict[str, Any]], errors: ErrorList | None = None
+) -> list[dict[str, Any]]:
+    """Add the duration buckets that the unofficial stress endpoint does not return.
+
+    Its daily stats do carry them, at the price of one more (cached) request per
+    day, so only days that have a stress level but no bucket at all are looked up.
+    This runs after every average is in, and a failure only leaves the buckets
+    empty: the extra requests must never cost the caller the stress average.
+    """
+    get_stats = getattr(_client(), "get_stats", None)
+    if not callable(get_stats):
+        return days
+    stop = Event()
+
+    def fill(day: str, raw: dict[str, Any]) -> dict[str, Any]:
+        if stop.is_set():
+            return raw
+        label = f"stress_durations:{day}"
+        try:
+            stats = _endpoint(f"daily_stats:{day}", label, lambda: get_stats(day), {}, errors)
+        except Exception as exc:  # noqa: BLE001 - optional detail, keep the average
+            if isinstance(exc, (GarminRateLimitError, GarminAuthError)):
+                stop.set()  # the remaining days would only be refused as well
+            if errors is not None:
+                errors.append({"source": label, "error": f"{type(exc).__name__}: {exc}"})
+            return raw
+        if not isinstance(stats, dict):
+            return raw
+        return {**raw, **{key: stats.get(key) for key in _STRESS_DURATION_KEYS}}
+
+    by_day = dict(zip(dates, days, strict=True))
+    incomplete = [
+        day
+        for day, raw in by_day.items()
+        if raw.get("avgStressLevel") is not None
+        and all(raw.get(key) is None for key in _STRESS_DURATION_KEYS)
+    ]
+    filled = _fetch_days(incomplete, lambda day: fill(day, by_day[day]))
+    by_day.update(zip(incomplete, filled, strict=True))
+    return [by_day[day] for day in dates]
+
+
 def _training_readiness(day: str, errors: ErrorList | None = None) -> Any:
     client = _client()
     return _endpoint(
@@ -234,6 +289,7 @@ def _activities_paged(
     page_size: int = 200,
     stop_before: str | None = None,
     max_pages: int = 10,
+    skip_after: str | None = None,
 ) -> list[dict[str, Any]]:
     """Walk Garmin's activity pages — a single call is capped around 200 items.
 
@@ -242,8 +298,9 @@ def _activities_paged(
 
     `stop_before` (YYYY-MM-DD) stops paging once a page reaches past that date, which
     is what makes an explicit `start_date` window usable: the newest N activities may
-    all be newer than the window being asked for. `max_pages` keeps a runaway loop
-    from hammering the API.
+    all be newer than the window being asked for. `skip_after` leaves out activities
+    past the end of that window before `max_items` is applied, so newer activities do
+    not use up the limit. `max_pages` keeps a runaway loop from hammering the API.
     """
     if max_items <= 0:
         return []
@@ -253,7 +310,11 @@ def _activities_paged(
         page = _activities_raw(page_size, errors, start=start)
         if not page:
             break
-        out.extend(page)
+        out.extend(
+            item
+            for item in page
+            if not skip_after or (item.get("startTimeLocal") or "")[:10] <= skip_after
+        )
         if len(page) < page_size:
             break
         if stop_before:
@@ -521,7 +582,7 @@ def get_sleep(
         int, Field(ge=1, le=MAX_DAYS_HEALTH, description="Lookback window in days.")
     ] = 7,
 ) -> dict[str, Any]:
-    """Sleep duration and sleep scores for the last N days."""
+    """Sleep duration, score, bed/wake time (local) and stage minutes for the last N days."""
     dates = date_range_iso(days)
     errors: ErrorList = []
     daily = []
@@ -537,6 +598,9 @@ def get_sleep(
                 if isinstance(seconds, (int, float))
                 else None,
                 "score": overall.get("value") if isinstance(overall, dict) else None,
+                "bedtime_local": _local_timestamp(dto.get("sleepStartTimestampLocal")),
+                "wake_time_local": _local_timestamp(dto.get("sleepEndTimestampLocal")),
+                **_sleep_stages(dto),
             }
         )
     valid_hours = [d["hours"] for d in daily if isinstance(d.get("hours"), (int, float))]
@@ -597,21 +661,22 @@ def get_stress(
         int, Field(ge=1, le=MAX_DAYS_HEALTH, description="Lookback window in days.")
     ] = 7,
 ) -> dict[str, Any]:
-    """Daily all-day stress levels and stress duration buckets."""
+    """Daily all-day stress levels and stress duration buckets (null when not reported)."""
     dates = date_range_iso(days)
     errors: ErrorList = []
+    raw_days = _fetch_days(dates, lambda d: _stress_day(d, errors))
     daily = []
-    for day, raw in zip(dates, _fetch_days(dates, lambda d: _stress_day(d, errors)), strict=True):
+    for day, raw in zip(dates, _fill_stress_durations(dates, raw_days, errors), strict=True):
         daily.append(
             {
                 "date": day,
                 "stress_avg": raw.get("avgStressLevel") or raw.get("overallStressLevel"),
                 "max_stress": raw.get("maxStressLevel"),
-                "rest_minutes": round_number((raw.get("restStressDuration") or 0) / 60, 1),
-                "low_minutes": round_number((raw.get("lowStressDuration") or 0) / 60, 1),
-                "medium_minutes": round_number((raw.get("mediumStressDuration") or 0) / 60, 1),
-                "high_minutes": round_number((raw.get("highStressDuration") or 0) / 60, 1),
-                "activity_minutes": round_number((raw.get("activityStressDuration") or 0) / 60, 1),
+                "rest_minutes": _seconds_to_minutes(raw.get("restStressDuration")),
+                "low_minutes": _seconds_to_minutes(raw.get("lowStressDuration")),
+                "medium_minutes": _seconds_to_minutes(raw.get("mediumStressDuration")),
+                "high_minutes": _seconds_to_minutes(raw.get("highStressDuration")),
+                "activity_minutes": _seconds_to_minutes(raw.get("activityStressDuration")),
             }
         )
     valid = [d["stress_avg"] for d in daily if isinstance(d.get("stress_avg"), (int, float))]
@@ -638,7 +703,9 @@ def _fetch_recent_activities(
         lower = date_range_iso(days)[-1]
         upper = ""
     activities = []
-    for item in _activities_paged(max_items, errors, stop_before=lower if start_date else None):
+    for item in _activities_paged(
+        max_items, errors, stop_before=lower if start_date else None, skip_after=upper or None
+    ):
         started = item.get("startTimeLocal") or ""
         day = started[:10]
         if not day or day < lower:
@@ -710,8 +777,8 @@ def get_recent_activities(
     """Recent Garmin activities with normalized sport-aware summary fields.
 
     Pass start_date/end_date for a specific historical window (both inclusive);
-    otherwise the `days` lookback is used. Explicit dates make a past window
-    queryable without pulling every newer activity first.
+    otherwise the `days` lookback is used. `limit` keeps the newest activities
+    inside the window.
     """
     safe_limit = max(1, min(limit, MAX_ACTIVITY_LIMIT))
     safe_days = max(1, min(days, MAX_DAYS_ACTIVITIES))
@@ -797,6 +864,45 @@ def _minutes_to_hours(value: Any) -> float | None:
     return round(minutes / 60, 1) if minutes is not None else None
 
 
+def _seconds_to_minutes(value: Any) -> float | None:
+    """Seconds to minutes. Missing stays null, a measured 0 stays 0."""
+    seconds = _number(value)
+    return round(seconds / 60, 1) if seconds is not None else None
+
+
+def _sleep_stages(dto: dict[str, Any]) -> dict[str, float | None]:
+    """Minutes per sleep stage, all null for a night the watch did not measure.
+
+    A sleep window entered by hand comes back with a duration but 0 in every
+    stage. Time asleep has to be in some stage, so that 0 is not a measurement.
+    """
+    stages = {
+        "deep_minutes": _seconds_to_minutes(dto.get("deepSleepSeconds")),
+        "light_minutes": _seconds_to_minutes(dto.get("lightSleepSeconds")),
+        "rem_minutes": _seconds_to_minutes(dto.get("remSleepSeconds")),
+        "awake_minutes": _seconds_to_minutes(dto.get("awakeSleepSeconds")),
+    }
+    asleep = (stages["deep_minutes"], stages["light_minutes"], stages["rem_minutes"])
+    if _number(dto.get("sleepTimeSeconds")) and not any(asleep):
+        return dict.fromkeys(stages)
+    return stages
+
+
+def _local_timestamp(value: Any) -> str | None:
+    """Format Garmin's ``*TimestampLocal`` as ``YYYY-MM-DDTHH:MM``.
+
+    Those are epoch milliseconds with the local offset already added, so they are
+    read as UTC; applying the machine's timezone would shift them a second time.
+    """
+    millis = _number(value)
+    if millis is None:
+        return None
+    try:
+        return datetime.fromtimestamp(millis / 1000, tz=UTC).strftime("%Y-%m-%dT%H:%M")
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
 def _number(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -850,11 +956,11 @@ def _hr_drift(laps: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, str | 
         return None, "first-half average heart rate is not usable"
     drift_pct = (second_avg - first_avg) / first_avg * 100
     if drift_pct <= 3:
-        interpretation = "stabil"
+        interpretation = "stable"
     elif drift_pct <= 5:
-        interpretation = "drift ringan"
+        interpretation = "mild drift"
     else:
-        interpretation = "drift tinggi (cari penyebab: panas/dehidrasi/kelelahan)"
+        interpretation = "high drift (possible causes: heat, dehydration, fatigue)"
     return {
         "first_half_avg_hr": round_number(first_avg, 0),
         "second_half_avg_hr": round_number(second_avg, 0),
@@ -1334,7 +1440,7 @@ def get_hrv_history(
         if isinstance(entry.get("last_night_avg_ms"), (int, float))
     ]
     baseline = round_number(sum(values) / len(values), 1) if values else None
-    latest = values[-1] if values else None
+    latest = values[0] if values else None  # daily is newest-first
     return {
         "period_days": safe_days,
         "days_with_data": len(daily),
@@ -1508,7 +1614,7 @@ def _safe_section(fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
 
 _PERSONAL_ONLY_HINT = (
     "This tool needs the official Garmin Personal API. Set GARMIN_PERSONAL_API_KEY "
-    "(create one at https://connect.garmin.com/app/auth/settings/personalApiToken) and "
+    "(create one at https://connect.garmin.com/app/settings/personalApiToken) and "
     "GARMIN_AUTH_MODE=personal, then restart the server. See docs/personal-api.md."
 )
 
@@ -1709,7 +1815,7 @@ def get_fitness_age() -> dict[str, Any]:
         return {"error": "fitness age not available", **_errors_payload(errors)}
     return {
         "date": today_iso(),
-        "fitness_age": raw.get("fitnessAge") or raw.get("chronologicalAge"),
+        "fitness_age": raw.get("fitnessAge"),
         "chronological_age": raw.get("chronologicalAge"),
         "achievable_fitness_age": raw.get("achievableFitnessAge"),
         "previous_fitness_age": raw.get("previousFitnessAge"),

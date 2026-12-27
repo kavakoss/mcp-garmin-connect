@@ -7,7 +7,7 @@ demos — without credentials and without ever touching real health data.
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 
@@ -136,9 +136,19 @@ class DemoGarmin:
         return {"hrvSummary": {"lastNightAvg": 44, "weeklyAvg": 44, "status": "BALANCED"}}
 
     def get_sleep_data(self, cdate: str) -> dict[str, Any]:
+        # Like Garmin: epoch ms with the local offset already added, i.e. local
+        # wall-clock time read as UTC. Asleep 7h25m + awake 20m = 22:20 to 06:05.
+        woke = datetime.fromisoformat(f"{cdate}T06:05").replace(tzinfo=UTC)
+        went_to_bed = woke - timedelta(seconds=26700 + 1200)
         return {
             "dailySleepDTO": {
                 "sleepTimeSeconds": 26700,
+                "sleepStartTimestampLocal": int(went_to_bed.timestamp() * 1000),
+                "sleepEndTimestampLocal": int(woke.timestamp() * 1000),
+                "deepSleepSeconds": 5400,
+                "lightSleepSeconds": 15300,
+                "remSleepSeconds": 6000,
+                "awakeSleepSeconds": 1200,
                 "sleepScores": {"overall": {"value": 82}},
             }
         }
@@ -197,6 +207,30 @@ class DemoGarmin:
                 }
         return {}
 
+    def get_activity_splits(self, activity_id: int) -> dict[str, Any]:
+        """One lap per kilometre at an even pace, with a heart rate that creeps up."""
+        activity = next((a for a in _DEMO_ACTIVITIES if a["activityId"] == activity_id), None)
+        if activity is None:
+            return {}
+        metres = activity["distance"]
+        lengths = [1000.0] * int(metres // 1000)
+        if metres % 1000 >= 1:
+            lengths.append(metres % 1000)
+        middle = (len(lengths) - 1) / 2
+        return {
+            "lapDTOs": [
+                {
+                    "distance": length,
+                    "duration": activity["duration"] * length / metres,
+                    "averageHR": round(activity["averageHR"] + (index - middle) * 0.9),
+                    "maxHR": activity["maxHR"],
+                    "averageRunCadence": activity["averageRunningCadenceInStepsPerMinute"],
+                    "elevationGain": 4.0,
+                }
+                for index, length in enumerate(lengths)
+            ]
+        }
+
     def get_max_metrics(self, cdate: str) -> list[dict[str, Any]]:
         return [{"generic": {"vo2MaxPreciseValue": 47.0, "vo2MaxValue": 47}, "cycling": {}}]
 
@@ -242,8 +276,8 @@ class DemoGarmin:
             "dateWeightList": [
                 {
                     "calendarDate": _day(offset),
-                    "weight": 71200 + offset * 100,
-                    "bmi": 23.8,
+                    "weight": 68000 + offset * 100,
+                    "bmi": 22.2,
                     "bodyFat": 19.4,
                     "muscleMass": 33200,
                     "bodyWater": 57.2,
@@ -270,10 +304,10 @@ class DemoGarmin:
 
     def get_fitness_age(self, cdate: str | None = None) -> dict[str, Any]:
         return {
-            "fitnessAge": 19.4,
-            "chronologicalAge": 21,
-            "achievableFitnessAge": 18.2,
-            "previousFitnessAge": 19.8,
+            "fitnessAge": 31.5,
+            "chronologicalAge": 35,
+            "achievableFitnessAge": 29.0,
+            "previousFitnessAge": 32.0,
         }
 
     def download_activity_file(self, activity_id: int) -> bytes:

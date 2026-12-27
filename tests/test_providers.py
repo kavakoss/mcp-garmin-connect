@@ -71,6 +71,13 @@ def test_tool_payload_shapes() -> None:
     assert "function_declarations" in gemini_tool
 
 
+def test_gemini_tools_use_the_json_schema_field() -> None:
+    """`parameters` is an OpenAPI subset that has no additionalProperties field."""
+    for declaration in gemini_tools()[0]["function_declarations"]:
+        assert "parameters" not in declaration
+        assert declaration["parametersJsonSchema"]["type"] == "object"
+
+
 def test_openai_compatible_tool_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[dict[str, Any]] = []
 

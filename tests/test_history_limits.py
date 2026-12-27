@@ -297,3 +297,19 @@ def test_days_still_works_when_no_dates_are_given() -> None:
 
     assert "window" not in result
     assert result["count"] <= 7
+
+
+def test_limit_counts_inside_the_window_not_from_the_newest_activity() -> None:
+    """An old window came back empty when `limit` newer activities preceded it."""
+    from mcp_garmin_connect.tools import get_recent_activities
+
+    _install_dated(_days_desc(400, newest="2026-12-01"))
+    window = {"start_date": "2026-08-01", "end_date": "2026-08-31"}
+
+    everything = get_recent_activities(**window)
+    latest_five = get_recent_activities(**window, limit=5)
+
+    assert everything["count"] == 31
+    assert [item["date"][:10] for item in latest_five["activities"]] == [
+        f"2026-08-{day}" for day in range(31, 26, -1)
+    ]

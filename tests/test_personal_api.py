@@ -368,13 +368,13 @@ def _personal_tools_use_demo(tmp_path: Path) -> None:
     reset_manager(replace(Settings.from_env(), garmin_demo=True))
 
     composition = get_body_composition(days=7)
-    assert composition["latest_weight_kg"] == 71.2
+    assert composition["latest_weight_kg"] == 68.0
     assert composition["days_with_data"] == 7
 
     assert get_spo2(days=3)["avg_spo2"] == 96.0
     assert get_hydration(days=3)["daily"][0]["intake_ml"] == 2400
     assert get_steps_history(days=3)["avg_steps"] == 8280
-    assert get_fitness_age()["fitness_age"] == 19.4
+    assert get_fitness_age()["fitness_age"] == 31.5
 
     target = tmp_path / "run.zip"
     written = download_activity_file(900001, save_path=str(target))
@@ -536,6 +536,20 @@ def test_hrv_and_resting_hr_share_their_batched_windows(tmp_path: Path) -> None:
     ]
     assert len(hrv_calls) == 1, transport.calls
     assert transport.calls.count("/usersummary-service/v2/dailysummaries") == 1
+
+
+def test_default_batch_window_is_the_verified_28_days(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dataclasses import fields
+
+    import mcp_garmin_connect.config as config
+
+    monkeypatch.setattr(config, "load_environment", lambda: None)  # ignore any local .env
+    monkeypatch.delenv("GARMIN_PERSONAL_BATCH_DAYS", raising=False)
+    field = next(f for f in fields(Settings) if f.name == "garmin_personal_batch_days")
+
+    assert PersonalApiBackend.DEFAULT_BATCH_DAYS == 28
+    assert field.default == 28
+    assert Settings.from_env().garmin_personal_batch_days == 28
 
 
 def test_old_days_outside_the_window_fall_back_to_single_day_calls(tmp_path: Path) -> None:

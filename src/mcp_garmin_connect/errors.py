@@ -46,3 +46,24 @@ class PersonalApiUnsupported(PersonalApiError):
     condition, training status/load, race predictions) are not in the documented
     endpoint list.
     """
+
+
+class BackendUnavailable(PersonalApiUnsupported):
+    """One half of hybrid mode is signed out, so it cannot answer at all."""
+
+
+def is_transient(exc: BaseException) -> bool:
+    """Whether a failed login is worth another attempt later.
+
+    Outages (5xx), rate limits, timeouts and dropped connections pass. So does a
+    success status with an unusable body, typically a maintenance page. A rejected
+    key or password, any other 4xx or a configuration error will not fix itself.
+    """
+    if isinstance(
+        exc, (PersonalApiRateLimitError, GarminRateLimitError, GarminConnectionError)
+    ):
+        return True
+    if isinstance(exc, PersonalApiHttpError):
+        status = exc.status_code  # None: the request never got a response
+        return status is None or not 400 <= status < 500 or status in {408, 425, 429}
+    return isinstance(exc, (TimeoutError, ConnectionError))

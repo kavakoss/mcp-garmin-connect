@@ -272,7 +272,7 @@ def test_activity_splits_normalizes_laps_and_hr_drift() -> None:
     assert drift["first_half_avg_hr"] == 141.0
     assert drift["second_half_avg_hr"] == 156.0
     assert drift["drift_pct"] == 10.1
-    assert drift["interpretation"].startswith("drift tinggi")
+    assert drift["interpretation"].startswith("high drift")
     assert "hr_drift_note" not in result
 
 
@@ -307,9 +307,9 @@ def test_activity_splits_without_data_returns_error() -> None:
 @pytest.mark.parametrize(
     ("hr_values", "expected"),
     [
-        ([140, 141, 140, 141], "stabil"),
-        ([140, 141, 144, 146], "drift ringan"),
-        ([140, 145, 155, 160], "drift tinggi (cari penyebab: panas/dehidrasi/kelelahan)"),
+        ([140, 141, 140, 141], "stable"),
+        ([140, 141, 144, 146], "mild drift"),
+        ([140, 145, 155, 160], "high drift (possible causes: heat, dehydration, fatigue)"),
     ],
 )
 def test_hr_drift_interpretation_thresholds(hr_values: list[int], expected: str) -> None:
