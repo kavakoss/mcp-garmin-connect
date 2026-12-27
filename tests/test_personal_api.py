@@ -368,13 +368,13 @@ def _personal_tools_use_demo(tmp_path: Path) -> None:
     reset_manager(replace(Settings.from_env(), garmin_demo=True))
 
     composition = get_body_composition(days=7)
-    assert composition["latest_weight_kg"] == 71.2
+    assert composition["latest_weight_kg"] == 68.0
     assert composition["days_with_data"] == 7
 
     assert get_spo2(days=3)["avg_spo2"] == 96.0
     assert get_hydration(days=3)["daily"][0]["intake_ml"] == 2400
     assert get_steps_history(days=3)["avg_steps"] == 8280
-    assert get_fitness_age()["fitness_age"] == 19.4
+    assert get_fitness_age()["fitness_age"] == 31.5
 
     target = tmp_path / "run.zip"
     written = download_activity_file(900001, save_path=str(target))

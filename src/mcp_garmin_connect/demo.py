@@ -252,8 +252,8 @@ class DemoGarmin:
             "dateWeightList": [
                 {
                     "calendarDate": _day(offset),
-                    "weight": 71200 + offset * 100,
-                    "bmi": 23.8,
+                    "weight": 68000 + offset * 100,
+                    "bmi": 22.2,
                     "bodyFat": 19.4,
                     "muscleMass": 33200,
                     "bodyWater": 57.2,
@@ -280,10 +280,10 @@ class DemoGarmin:
 
     def get_fitness_age(self, cdate: str | None = None) -> dict[str, Any]:
         return {
-            "fitnessAge": 19.4,
-            "chronologicalAge": 21,
-            "achievableFitnessAge": 18.2,
-            "previousFitnessAge": 19.8,
+            "fitnessAge": 31.5,
+            "chronologicalAge": 35,
+            "achievableFitnessAge": 29.0,
+            "previousFitnessAge": 32.0,
         }
 
     def download_activity_file(self, activity_id: int) -> bytes:

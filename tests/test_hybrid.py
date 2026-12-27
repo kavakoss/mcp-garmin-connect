@@ -43,7 +43,7 @@ class FakeUnofficial:
 
     def get_body_composition(self, start: str, end: str) -> dict[str, object]:
         self.calls.append("weight-fallback")
-        return {"dateWeightList": [{"calendarDate": start, "weight": 71200}]}
+        return {"dateWeightList": [{"calendarDate": start, "weight": 68000}]}
 
     def get_max_metrics(self, cdate: str) -> list[dict[str, object]]:
         self.calls.append("vo2")
