@@ -102,6 +102,7 @@ UNOFFICIAL_METHODS = frozenset(
         "get_max_metrics",
         "get_cycling_ftp",
         "get_personal_record",
+        "get_stats",
         "connectapi",
     }
 )

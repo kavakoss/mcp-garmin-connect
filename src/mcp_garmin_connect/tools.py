@@ -8,11 +8,13 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from threading import Event
 from typing import Annotated, Any
 
 from pydantic import Field
 
 from .config import MAX_ACTIVITY_LIMIT, MAX_DAYS_ACTIVITIES, MAX_DAYS_HEALTH
+from .errors import GarminAuthError, GarminRateLimitError
 from .garmin_client import date_range_iso, get_manager, today_iso
 from .hybrid import capture_call
 from .normalizers import (
@@ -166,6 +168,58 @@ def _stress_day(day: str, errors: ErrorList | None = None) -> dict[str, Any]:
         errors,
     )
     return raw if isinstance(raw, dict) else {}
+
+
+_STRESS_DURATION_KEYS = (
+    "restStressDuration",
+    "lowStressDuration",
+    "mediumStressDuration",
+    "highStressDuration",
+    "activityStressDuration",
+)
+
+
+def _fill_stress_durations(
+    dates: list[str], days: list[dict[str, Any]], errors: ErrorList | None = None
+) -> list[dict[str, Any]]:
+    """Add the duration buckets that the unofficial stress endpoint does not return.
+
+    Its daily stats do carry them, at the price of one more (cached) request per
+    day, so only days that have a stress level but no bucket at all are looked up.
+    This runs after every average is in, and a failure only leaves the buckets
+    empty: the extra requests must never cost the caller the stress average.
+    """
+    get_stats = getattr(_client(), "get_stats", None)
+    if not callable(get_stats):
+        return days
+    stop = Event()
+
+    def fill(day: str, raw: dict[str, Any]) -> dict[str, Any]:
+        if stop.is_set():
+            return raw
+        label = f"stress_durations:{day}"
+        try:
+            stats = _endpoint(f"daily_stats:{day}", label, lambda: get_stats(day), {}, errors)
+        except Exception as exc:  # noqa: BLE001 - optional detail, keep the average
+            if isinstance(exc, (GarminRateLimitError, GarminAuthError)):
+                stop.set()  # the remaining days would only be refused as well
+            if errors is not None:
+                errors.append({"source": label, "error": f"{type(exc).__name__}: {exc}"})
+            return raw
+        if not isinstance(stats, dict):
+            return raw
+        return {**raw, **{key: stats.get(key) for key in _STRESS_DURATION_KEYS}}
+
+    by_day = dict(zip(dates, days, strict=True))
+    incomplete = [
+        day
+        for day, raw in by_day.items()
+        if raw.get("avgStressLevel") is not None
+        and all(raw.get(key) is None for key in _STRESS_DURATION_KEYS)
+    ]
+    filled = _fetch_days(incomplete, lambda day: fill(day, by_day[day]))
+    by_day.update(zip(incomplete, filled, strict=True))
+    return [by_day[day] for day in dates]
 
 
 def _training_readiness(day: str, errors: ErrorList | None = None) -> Any:
@@ -609,7 +663,7 @@ def get_stress(
     errors: ErrorList = []
     raw_days = _fetch_days(dates, lambda d: _stress_day(d, errors))
     daily = []
-    for day, raw in zip(dates, raw_days, strict=True):
+    for day, raw in zip(dates, _fill_stress_durations(dates, raw_days, errors), strict=True):
         daily.append(
             {
                 "date": day,

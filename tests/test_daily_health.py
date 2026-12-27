@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -75,6 +76,26 @@ class StressClient:
         return dict(self.payload)
 
 
+class UnofficialStress(StressClient):
+    """Like garminconnect: durations live in get_stats, not in the stress payload."""
+
+    def __init__(self, **payload: Any) -> None:
+        super().__init__(stressValuesArray=[[0, 30]], **payload)
+        self.stats_calls: list[str] = []
+        self._lock = threading.Lock()
+
+    def get_stats(self, cdate: str) -> dict[str, Any]:
+        with self._lock:
+            self.stats_calls.append(cdate)
+        return {
+            "restStressDuration": 36000,
+            "lowStressDuration": 15000,
+            "mediumStressDuration": 5400,
+            "highStressDuration": 0,
+            "activityStressDuration": 4200,
+        }
+
+
 def test_missing_stress_durations_are_null_not_zero() -> None:
     _install(StressClient())
 
@@ -92,6 +113,79 @@ def test_a_measured_zero_stress_duration_stays_zero() -> None:
     assert day["rest_minutes"] == 10.0
     assert day["high_minutes"] == 0.0
     assert day["low_minutes"] is None
+
+
+def test_unofficial_stress_durations_come_from_the_daily_stats() -> None:
+    client = _install(UnofficialStress())
+
+    result = get_stress(days=2)
+
+    assert [day["rest_minutes"] for day in result["daily"]] == [600.0, 600.0]
+    assert result["daily"][0]["low_minutes"] == 250.0
+    assert result["daily"][0]["medium_minutes"] == 90.0
+    assert result["daily"][0]["high_minutes"] == 0.0
+    assert result["daily"][0]["activity_minutes"] == 70.0
+    assert sorted(client.stats_calls) == sorted([_day(0), _day(1)])
+
+    get_stress(days=2)
+    assert len(client.stats_calls) == 2, "the extra request must be cached"
+
+
+def test_daily_stats_are_not_requested_when_the_durations_are_known() -> None:
+    client = _install(UnofficialStress(restStressDuration=600))
+
+    get_stress(days=2)
+
+    assert client.stats_calls == []
+
+
+def test_daily_stats_are_not_requested_for_a_day_without_stress_data() -> None:
+    client = _install(UnofficialStress(avgStressLevel=None, maxStressLevel=None))
+
+    assert get_stress(days=2)["period_avg_stress"] is None
+    assert client.stats_calls == []
+
+
+class GarminConnectConnectionError(Exception):
+    """Same name as the garminconnect error: safe_call maps errors by class name."""
+
+
+class GarminConnectTooManyRequestsError(Exception):
+    pass
+
+
+@pytest.mark.parametrize("error", [GarminConnectConnectionError, ValueError])
+def test_failing_daily_stats_do_not_lose_the_stress_average(error: type[Exception]) -> None:
+    class Failing(UnofficialStress):
+        def get_stats(self, cdate: str) -> dict[str, Any]:
+            raise error("No data received from server")
+
+    _install(Failing())
+
+    result = get_stress(days=2)
+
+    assert result["period_avg_stress"] == 30.0
+    assert [day["stress_avg"] for day in result["daily"]] == [30, 30]
+    assert result["daily"][0]["rest_minutes"] is None
+    assert {item["source"] for item in result["errors"]} == {
+        f"stress_durations:{_day(0)}",
+        f"stress_durations:{_day(1)}",
+    }
+
+
+def test_a_rate_limit_on_the_daily_stats_stops_the_extra_requests() -> None:
+    class Limited(UnofficialStress):
+        def get_stats(self, cdate: str) -> dict[str, Any]:
+            super().get_stats(cdate)
+            raise GarminConnectTooManyRequestsError("429")
+
+    client = _install(Limited())
+
+    result = get_stress(days=20)
+
+    assert result["period_avg_stress"] == 30.0
+    assert len(client.stats_calls) <= 4, "only the requests already in flight may go out"
+    assert result["errors"]
 
 
 # ------------------------------------------------------------- other measures
