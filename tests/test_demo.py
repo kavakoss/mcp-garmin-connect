@@ -94,7 +94,7 @@ def test_demo_body_battery_range() -> None:
     assert battery["days_with_data"] == 5
     assert battery["daily"][0]["charged"] == 62
     assert battery["daily"][0]["end_of_day"] == 37
-    # Seperti tool lain: daily terbaru-dulu, dan tiap entri punya tanggal.
+    # Like the other tools: newest first, and every entry has a date.
     dates = [entry["date"] for entry in battery["daily"]]
     assert dates == sorted(dates, reverse=True)
     assert all(dates)

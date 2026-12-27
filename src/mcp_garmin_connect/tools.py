@@ -956,11 +956,11 @@ def _hr_drift(laps: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, str | 
         return None, "first-half average heart rate is not usable"
     drift_pct = (second_avg - first_avg) / first_avg * 100
     if drift_pct <= 3:
-        interpretation = "stabil"
+        interpretation = "stable"
     elif drift_pct <= 5:
-        interpretation = "drift ringan"
+        interpretation = "mild drift"
     else:
-        interpretation = "drift tinggi (cari penyebab: panas/dehidrasi/kelelahan)"
+        interpretation = "high drift (possible causes: heat, dehydration, fatigue)"
     return {
         "first_half_avg_hr": round_number(first_avg, 0),
         "second_half_avg_hr": round_number(second_avg, 0),
