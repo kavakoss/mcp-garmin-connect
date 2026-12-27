@@ -76,7 +76,8 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$MCPB_BUNDLE_DIR"
-          unzip -q dist/*.mcpb -d "$MCPB_BUNDLE_DIR"
+          # Not unzip: the Windows runners do not have it.
+          uv run --no-project --python 3.12 python -m zipfile -e dist/*.mcpb "$MCPB_BUNDLE_DIR"
       - name: Install dependencies
         run: uv sync --group dev --python 3.12
       - name: Start the extension with the command from its manifest
