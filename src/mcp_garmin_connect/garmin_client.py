@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from collections.abc import Callable
 from datetime import date, timedelta
 from threading import BoundedSemaphore, Lock
@@ -9,7 +10,12 @@ from typing import Any
 
 from .cache import TTLCache
 from .config import Settings
-from .errors import GarminAuthError, GarminConnectionError, GarminRateLimitError
+from .errors import (
+    GarminAuthError,
+    GarminConnectionError,
+    GarminRateLimitError,
+    is_transient,
+)
 
 log = logging.getLogger("mcp-garmin-connect")
 
@@ -20,6 +26,10 @@ _RATE_LIMIT_ERROR_NAMES = {"GarminConnectTooManyRequestsError"}
 _PERSONAL_AUTH_ERROR_NAMES = {"PersonalApiAuthError"}
 _PERSONAL_RATE_LIMIT_NAMES = {"PersonalApiRateLimitError"}
 
+# One tool call can ask for the client dozens of times. After a failed login they
+# all get the same error for this long instead of each waiting for its own attempt.
+LOGIN_COOLDOWN_SECONDS = 15.0
+
 
 class GarminClientManager:
     def __init__(self, settings: Settings | None = None) -> None:
@@ -27,6 +37,9 @@ class GarminClientManager:
         self.cache = TTLCache(self.settings.cache_ttl_seconds)
         self._client: Any = None
         self._login_lock = Lock()
+        self._login_error: Exception | None = None
+        self._login_retry_at = 0.0
+        self._clock: Callable[[], float] = time.monotonic
         self._request_semaphore = BoundedSemaphore(max(1, self.settings.garmin_max_concurrency))
         # Which backend filled each cached endpoint, so a cache hit can still be
         # attributed to a backend (hybrid mode reports per-section data_source).
@@ -106,7 +119,11 @@ class GarminClientManager:
             batch_days=self.settings.garmin_personal_batch_days,
             batch_ttl_seconds=self.settings.garmin_personal_batch_ttl_seconds,
         )
-        backend.get_user_profile()  # fail fast on an expired or revoked key
+        try:
+            backend.get_user_profile()  # fail fast on an expired or revoked key
+        except Exception:
+            authenticator.close()
+            raise
         log.info("Garmin Personal API authenticated (official backend)")
         return backend
 
@@ -117,16 +134,25 @@ class GarminClientManager:
         whose key expired overnight should still get their derived metrics while
         they rotate it. The personal half is replaced by a stub that raises a
         recorded, explicit error, so shared reads fall back and personal-only
-        tools say why.
+        tools say why. After a transient failure (outage, rate limit, timeout) that
+        stub logs in again later; a rejected key stays out until the restart that
+        rotating it needs anyway.
         """
-        from .hybrid import HybridBackend, UnavailableBackend
+        from .hybrid import HybridBackend, ReconnectingBackend, UnavailableBackend
 
         try:
             personal: Any = self.login_personal()
         except Exception as exc:  # noqa: BLE001 - availability beats purity here
-            reason = f"{type(exc).__name__}: {exc}"
-            log.warning("Personal API unavailable, continuing with email/password only: %s", reason)
-            personal = UnavailableBackend("personal", reason)
+            if is_transient(exc):
+                personal = ReconnectingBackend(
+                    "personal", exc, self.login_personal, clock=self._clock
+                )
+            else:
+                personal = UnavailableBackend("personal", f"{type(exc).__name__}: {exc}")
+            log.warning(
+                "Personal API unavailable, continuing with email/password only: %s",
+                personal.reason,
+            )
         unofficial = self.login(allow_interactive_mfa=False)
         log.info("Garmin hybrid backend active (official Personal API + email/password)")
         return HybridBackend(personal=personal, unofficial=unofficial)
@@ -135,22 +161,31 @@ class GarminClientManager:
         if self._client is None:
             with self._login_lock:
                 if self._client is None:
-                    mode = self.settings.resolved_auth_mode()
-                    if mode == "demo":
-                        from .demo import DemoGarmin
-
-                        self._client = DemoGarmin()
-                        log.info("Garmin demo mode active: fictional data, no credentials used")
-                    elif mode == "personal":
-                        self._client = self.login_personal()
-                    elif mode == "hybrid":
-                        self._client = self.login_hybrid()
-                    else:
-                        self._client = self.login(allow_interactive_mfa=False)
-                        log.info(
-                            "Garmin client authenticated with token cache: %s", self.token_store
-                        )
+                    if self._login_error is not None and self._clock() < self._login_retry_at:
+                        raise self._login_error.with_traceback(None)
+                    try:
+                        self._client = self._login_for_mode()
+                    except Exception as exc:
+                        self._login_error = exc
+                        self._login_retry_at = self._clock() + LOGIN_COOLDOWN_SECONDS
+                        raise
+                    self._login_error = None
         return self._client
+
+    def _login_for_mode(self) -> Any:
+        mode = self.settings.resolved_auth_mode()
+        if mode == "demo":
+            from .demo import DemoGarmin
+
+            log.info("Garmin demo mode active: fictional data, no credentials used")
+            return DemoGarmin()
+        if mode == "personal":
+            return self.login_personal()
+        if mode == "hybrid":
+            return self.login_hybrid()
+        client = self.login(allow_interactive_mfa=False)
+        log.info("Garmin client authenticated with token cache: %s", self.token_store)
+        return client
 
     def cached(self, key: str, factory: Callable[[], Any]) -> Any:
         return self.cache.get_or_set(key, factory)

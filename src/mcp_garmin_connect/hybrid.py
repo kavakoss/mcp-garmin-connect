@@ -18,7 +18,10 @@ from __future__ import annotations
 
 import contextvars
 import logging
+import time
+from collections.abc import Callable
 from contextlib import contextmanager
+from threading import Event, Lock
 from typing import Any
 
 from .errors import (
@@ -26,7 +29,9 @@ from .errors import (
     PersonalApiHttpError,
     PersonalApiRateLimitError,
     PersonalApiUnsupported,
+    is_transient,
 )
+from .personal_api import PersonalApiBackend
 
 log = logging.getLogger("mcp-garmin-connect")
 
@@ -118,7 +123,9 @@ class UnavailableBackend:
 
     Used when the Personal API key is expired/revoked: the hybrid keeps serving
     from the other backend instead of refusing to start, and calls that only the
-    missing backend could answer raise a clear, recorded error.
+    missing backend could answer raise a clear, recorded error. Methods the
+    official client never had are left out, so the error of the backend that does
+    have them is not replaced by this one.
     """
 
     def __init__(self, backend_name: str, reason: str) -> None:
@@ -133,13 +140,125 @@ class UnavailableBackend:
         return None
 
     def __getattr__(self, name: str) -> Any:
-        if name.startswith("_"):
+        if name.startswith("_") or not PersonalApiBackend.offers(name):
             raise AttributeError(name)
 
         def unavailable(*_args: Any, **_kwargs: Any) -> Any:
             raise PersonalApiUnsupported(f"{self.backend_name} unavailable: {self.reason}")
 
         return unavailable
+
+
+class ReconnectingBackend(UnavailableBackend):
+    """Stands in for a backend whose login failed for a reason that may pass.
+
+    A gateway timeout while the server starts must not leave a long-running
+    process degraded until someone restarts it. The first call after the cool-down
+    repeats the login: on success this object hands every later call to the real
+    backend, otherwise the cool-down doubles. Only that one call waits for a slow
+    Garmin. Calls arriving meanwhile give the login a few seconds, so a quick
+    recovery serves a whole parallel snapshot from one backend, and then fall back.
+    """
+
+    INITIAL_COOLDOWN_SECONDS = 30.0
+    MAX_COOLDOWN_SECONDS = 900.0
+    RATE_LIMIT_COOLDOWN_SECONDS = 300.0
+    JOIN_ATTEMPT_SECONDS = 5.0
+
+    def __init__(
+        self,
+        backend_name: str,
+        error: Exception,
+        connect: Callable[[], Any],
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        super().__init__(backend_name, "")
+        self._connect = connect
+        self._clock = clock
+        self._lock = Lock()
+        self._backend: Any = None
+        self._attempt: Event | None = None  # set while one thread is logging in
+        self._join_until = 0.0
+        self._failures = 0
+        self._retry_at: float | None = None  # None: never try again
+        self._schedule_retry(error)
+
+    @property
+    def display_name(self) -> str | None:
+        return getattr(self._backend, "display_name", None)
+
+    def close(self) -> None:
+        with self._lock:
+            self._retry_at = None
+        closer = getattr(self._backend, "close", None)
+        if callable(closer):
+            closer()
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        if self._backend is not None:
+            return getattr(self._backend, name)
+        unavailable = super().__getattr__(name)
+        if name in UNOFFICIAL_METHODS:  # the official API cannot answer these anyway
+            return unavailable
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            backend = self._reconnected()
+            fn = unavailable if backend is None else getattr(backend, name)
+            return fn(*args, **kwargs)
+
+        return call
+
+    def _reconnected(self) -> Any | None:
+        """The real backend, after a login attempt if one is due; None while it is away."""
+        with self._lock:
+            if self._backend is not None:
+                return self._backend
+            now = self._clock()
+            attempt, join_seconds = self._attempt, self._join_until - now
+            if attempt is None:
+                if self._retry_at is None or now < self._retry_at:
+                    return None
+                self._attempt = Event()
+                self._join_until = now + self.JOIN_ATTEMPT_SECONDS
+        if attempt is None:
+            self._login()
+        else:
+            attempt.wait(max(0.0, join_seconds))
+        return self._backend
+
+    def _login(self) -> None:
+        try:
+            backend = self._connect()
+        except Exception as exc:  # noqa: BLE001 - stay degraded, whatever went wrong
+            self._schedule_retry(exc)
+            log.warning("Personal API still unavailable: %s", self.reason)
+        else:
+            self._backend = backend
+            # Same level as the outage, or the log would only ever show the bad half.
+            log.warning("Personal API is available again, using the official backend")
+        finally:
+            with self._lock:
+                attempt, self._attempt = self._attempt, None
+            if attempt is not None:
+                attempt.set()
+
+    def _schedule_retry(self, error: Exception) -> None:
+        reason = f"{type(error).__name__}: {error}"
+        with self._lock:
+            if not is_transient(error):
+                self._retry_at = None
+                self.reason = reason
+                return
+            cooldown = self.INITIAL_COOLDOWN_SECONDS * 2 ** min(self._failures, 10)
+            if isinstance(error, PersonalApiRateLimitError):
+                cooldown = max(cooldown, self.RATE_LIMIT_COOLDOWN_SECONDS)
+            cooldown = min(cooldown, self.MAX_COOLDOWN_SECONDS)
+            self._failures += 1
+            self._retry_at = self._clock() + cooldown
+            self.reason = f"{reason} (next attempt after {cooldown:.0f}s)"
 
 
 class HybridBackend:

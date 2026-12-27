@@ -884,6 +884,11 @@ class PersonalApiBackend:
         "get_personal_record": "personal records (Garmin-derived)",
     }
 
+    @classmethod
+    def offers(cls, name: str) -> bool:
+        """Whether this backend has ``name``, even if only to say it is unsupported."""
+        return hasattr(cls, name) or name in cls._UNSUPPORTED
+
     def __getattr__(self, name: str) -> Any:
         if name in self._UNSUPPORTED:
             what = self._UNSUPPORTED[name]
