@@ -597,21 +597,22 @@ def get_stress(
         int, Field(ge=1, le=MAX_DAYS_HEALTH, description="Lookback window in days.")
     ] = 7,
 ) -> dict[str, Any]:
-    """Daily all-day stress levels and stress duration buckets."""
+    """Daily all-day stress levels and stress duration buckets (null when not reported)."""
     dates = date_range_iso(days)
     errors: ErrorList = []
+    raw_days = _fetch_days(dates, lambda d: _stress_day(d, errors))
     daily = []
-    for day, raw in zip(dates, _fetch_days(dates, lambda d: _stress_day(d, errors)), strict=True):
+    for day, raw in zip(dates, raw_days, strict=True):
         daily.append(
             {
                 "date": day,
                 "stress_avg": raw.get("avgStressLevel") or raw.get("overallStressLevel"),
                 "max_stress": raw.get("maxStressLevel"),
-                "rest_minutes": round_number((raw.get("restStressDuration") or 0) / 60, 1),
-                "low_minutes": round_number((raw.get("lowStressDuration") or 0) / 60, 1),
-                "medium_minutes": round_number((raw.get("mediumStressDuration") or 0) / 60, 1),
-                "high_minutes": round_number((raw.get("highStressDuration") or 0) / 60, 1),
-                "activity_minutes": round_number((raw.get("activityStressDuration") or 0) / 60, 1),
+                "rest_minutes": _seconds_to_minutes(raw.get("restStressDuration")),
+                "low_minutes": _seconds_to_minutes(raw.get("lowStressDuration")),
+                "medium_minutes": _seconds_to_minutes(raw.get("mediumStressDuration")),
+                "high_minutes": _seconds_to_minutes(raw.get("highStressDuration")),
+                "activity_minutes": _seconds_to_minutes(raw.get("activityStressDuration")),
             }
         )
     valid = [d["stress_avg"] for d in daily if isinstance(d.get("stress_avg"), (int, float))]
@@ -795,6 +796,12 @@ def _minutes_to_hours(value: Any) -> float | None:
     """Garmin's recoveryTime is in MINUTES; the field we expose is in hours (issue #3)."""
     minutes = _number(value)
     return round(minutes / 60, 1) if minutes is not None else None
+
+
+def _seconds_to_minutes(value: Any) -> float | None:
+    """Seconds to minutes. Missing stays null, a measured 0 stays 0."""
+    seconds = _number(value)
+    return round(seconds / 60, 1) if seconds is not None else None
 
 
 def _number(value: Any) -> float | None:
@@ -1709,7 +1716,7 @@ def get_fitness_age() -> dict[str, Any]:
         return {"error": "fitness age not available", **_errors_payload(errors)}
     return {
         "date": today_iso(),
-        "fitness_age": raw.get("fitnessAge") or raw.get("chronologicalAge"),
+        "fitness_age": raw.get("fitnessAge"),
         "chronological_age": raw.get("chronologicalAge"),
         "achievable_fitness_age": raw.get("achievableFitnessAge"),
         "previous_fitness_age": raw.get("previousFitnessAge"),

@@ -42,3 +42,16 @@ def test_normalize_activity_run() -> None:
         "hr_max": 171,
         "pace_min_km": "6:00",
     }
+
+
+def test_normalize_activity_without_a_duration_reports_null() -> None:
+    activity = {"activityId": 1, "activityType": {"typeKey": "running"}, "distance": 5000}
+
+    missing = normalize_activity(activity)
+    measured_zero = normalize_activity({**activity, "duration": 0})
+
+    assert missing is not None and measured_zero is not None
+    assert missing["duration_min"] is None
+    assert missing["duration"] is None
+    assert measured_zero["duration_min"] == 0.0
+    assert measured_zero["duration"] == "0:00"

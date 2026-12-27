@@ -92,7 +92,9 @@ def normalize_activity(activity: dict[str, Any]) -> dict[str, Any] | None:
     if not sport:
         return None
 
-    duration_s = activity.get("duration") or activity.get("movingDuration") or 0
+    duration_s = activity.get("duration")
+    if not duration_s:
+        duration_s = activity.get("movingDuration") or duration_s
     distance_m = activity.get("distance") or 0
     hr_avg = activity.get("averageHR") or activity.get("averageHr")
     hr_max = activity.get("maxHR") or activity.get("maxHr")
@@ -103,7 +105,7 @@ def normalize_activity(activity: dict[str, Any]) -> dict[str, Any] | None:
         "sport": sport,
         "type_key": type_key,
         "date": parse_local_datetime(activity.get("startTimeLocal") or activity.get("start_time")),
-        "duration_min": round_number(duration_s / 60, 1),
+        "duration_min": round_number(duration_s / 60, 1) if duration_s is not None else None,
         "duration": format_duration(duration_s),
         "distance_km": round_number(distance_m / 1000, 2) if distance_m else None,
         "hr_avg": int(hr_avg) if isinstance(hr_avg, (int, float)) else None,
