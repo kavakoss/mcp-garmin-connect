@@ -1,19 +1,19 @@
 # Recording demos (opencode + Claude Code)
 
-The demo runs `mcp-garmin-connect` in **demo mode** (`serve --demo`): a deterministic client with fictional sample data (no Garmin credentials, no real health data). Everything in this folder is wired for that:
+The demo runs `mcp-garmin-connect` in **demo mode** (`serve --demo`): a fixed, fictional sample data, with no Garmin credentials and no real health data. Everything in this folder is wired for that:
 
 | File | For |
 |---|---|
-| [`opencode.json`](opencode.json) | opencode project config (overrides `garmin` MCP with the demo instance) |
+| [`opencode.json`](opencode.json) | opencode project config (replaces the `garmin` server with the demo instance). It uses the opencode 1 format, which opencode 2 still reads according to its migration guide |
 | [`.mcp.json`](.mcp.json) | Claude Code project-scoped MCP config (same demo instance) |
-| [`.claude/settings.json`](.claude/settings.json) | Pre-allows the 15 Garmin tools so Claude Code never stops for permission prompts while recording |
+| [`.claude/settings.json`](.claude/settings.json) | Allows 15 of the 24 Garmin tools in advance, including all those in the prompts below, so that Claude Code does not stop for permission while recording |
 | [`demo.tape`](demo.tape) | VHS script used for the current `docs/assets/demo.gif` |
 
 Demo facts on screen: athlete `demo-athlete`, RHR 58, HRV 44 ms BALANCED, sleep 7.4 h / score 82, readiness 78 MODERATE, VO2max 47, PR 5K 28:10.
 
 ## 0. Prep checklist (once, ~5 min)
 
-- [ ] `cd demo && uv run --directory .. garmin-mcp doctor` shows `[OK] demo-mode`
+- [ ] `GARMIN_DEMO=1 uv run garmin-mcp doctor` in the root of the repository shows `[OK] demo-mode`
 - [ ] opencode: `opencode run "List the Garmin tools you can call. Do not call them."` → lists `get_recovery`, `get_sleep`, …
 - [ ] Claude Code: `claude` inside `demo/` → approve the folder trust prompt and the project MCP server `garmin` once → `/mcp` shows `garmin` connected
 - [ ] Terminal: font ≥ 15px, window ~1100×620, dark theme, prompt without long paths
@@ -31,7 +31,9 @@ One question, one answer. Keep each recording 15–40 s. Prompts that work well 
 | 4 | `I want a sub-30 5K. Check my fitness, race predictions and recent runs — am I on track?` | `get_fitness`, `get_running_summary`, `get_personal_records` |
 | 5 | `Run a full checkup on my training and recovery and give me the top 3 things to fix.` | `get_full_snapshot` (longest, use only if you want a 40 s demo) |
 
-Expected on screen: the typed prompt → tool calls with JSON args → an answer that quotes the demo numbers. That combination is what proves it's real data, not a prompt template.
+Expected on screen: the typed prompt → tool calls with JSON args → an answer that quotes the demo numbers. That combination shows that the answer comes from tool calls.
+
+`get_activity_splits` has no demo data yet, so avoid prompts about laps.
 
 ## 2. Recording — opencode
 
@@ -81,10 +83,10 @@ ffmpeg -i recording.mp4 \
   -loop 0 demo-claude.gif
 ```
 
-Target: width ~1000–1100 px, 15–40 s, **under 5 MB** (GitHub loads it inline above that it gets slow).
+Target: width ~1000–1100 px, 15–40 s, **under 5 MB**, because larger files load slowly.
 
 ## 5. Publish
 
-- Main GIF: replace `docs/assets/demo.gif` (referenced by the main [README](../README.md#see-it-in-action))
+- Main GIF: replace `docs/assets/demo.gif` (shown in the main [README](../README.md#try-it-without-a-garmin-account), which loads it from the `main` branch)
 - Second GIF: save as `docs/assets/demo-claude.gif` and add next to the first one in the README
-- Commit + push, then re-share the repo link (social preview + GIFs do the heavy lifting)
+- Commit and push. The new GIF appears once it is on `main`
