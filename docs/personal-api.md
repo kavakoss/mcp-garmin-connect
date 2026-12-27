@@ -74,8 +74,13 @@ the other one. What happens when a sign-in fails:
   up to 15 minutes. It does not retry a rejected key: replace the key and restart.
 - **Key rejected while the server is running:** the error is shown, not hidden by a
   fallback, so that you know to replace the key.
-- **Email and password login fails at startup:** hybrid mode does not work without
-  it. Fix the login, or use `GARMIN_AUTH_MODE=personal` until you have.
+- **Email and password login fails at startup:** the server keeps running on the
+  Personal API, and logs a warning. Training status and load, readiness, VO2 Max, race
+  predictions, FTP and records report the reason. After a temporary failure the server
+  tries again by itself, first after 5 minutes (30 after a rate limit) and then at
+  intervals of up to an hour, because Garmin blocks frequent logins. It does not send a
+  rejected password again: fix the login and restart.
+- **Both fail at startup:** every tool reports the error, and the next call tries again.
 
 ```env
 GARMIN_AUTH_MODE=hybrid

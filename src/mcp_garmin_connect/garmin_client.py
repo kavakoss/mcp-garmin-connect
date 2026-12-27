@@ -31,6 +31,27 @@ _PERSONAL_RATE_LIMIT_NAMES = {"PersonalApiRateLimitError"}
 LOGIN_COOLDOWN_SECONDS = 15.0
 
 
+def _outage_behind(exc: Exception) -> Exception | None:
+    """The real error when garminconnect reports an outage as a failed login.
+
+    It calls every failed profile request an authentication error, also a timeout or
+    a 504. Taking that at its word would delete valid tokens and send the password
+    again, which Garmin then answers with a rate limit.
+    """
+    cause = exc.__cause__
+    if (
+        type(exc).__name__ not in _AUTH_ERROR_NAMES
+        or not str(exc).startswith("Failed to retrieve")
+        or cause is None
+        or type(cause).__name__ in _AUTH_ERROR_NAMES
+        or any(code in str(cause) for code in ("401", "403"))
+    ):
+        return None
+    if type(cause).__name__ in _RATE_LIMIT_ERROR_NAMES or "429" in str(cause):
+        return GarminRateLimitError("Garmin rate-limited the request. Wait a few minutes.")
+    return GarminConnectionError(f"Garmin connection failed: {exc} ({cause})")
+
+
 class GarminClientManager:
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or Settings.from_env()
@@ -87,6 +108,9 @@ class GarminClientManager:
             self._protect_token_cache()
             return client
         except Exception as exc:
+            outage = _outage_behind(exc)
+            if outage is not None:
+                raise outage from exc
             if type(exc).__name__ not in _AUTH_ERROR_NAMES or not self.token_cache_present():
                 raise self._map_error(exc) from exc
             self.clear_token_cache()
@@ -143,15 +167,22 @@ class GarminClientManager:
     def login_hybrid(self) -> Any:
         """Run both backends and route each call to the one that owns the data.
 
-        A broken Personal API key must not take the whole server down: someone
-        whose key expired overnight should still get their derived metrics while
-        they rotate it. The personal half is replaced by a stub that raises a
-        recorded, explicit error, so shared reads fall back and personal-only
-        tools say why. After a transient failure (outage, rate limit, timeout) that
-        stub logs in again later; a rejected key stays out until the restart that
-        rotating it needs anyway.
+        One broken login must not take the whole server down: someone whose key
+        expired overnight should still get their derived metrics while they rotate
+        it, and a blocked email login should not cost them their sleep data. The
+        missing half is replaced by a stub that raises a recorded, explicit error, so
+        shared reads fall back and the other tools say why. After a transient failure
+        (outage, rate limit, timeout) that stub logs in again later; a rejected key or
+        password stays out until the restart that replacing it needs anyway.
         """
-        from .hybrid import HybridBackend, ReconnectingBackend, UnavailableBackend
+        from garminconnect import Garmin
+
+        from .hybrid import (
+            HybridBackend,
+            ReconnectingBackend,
+            ReconnectingEmailBackend,
+            UnavailableBackend,
+        )
 
         try:
             personal: Any = self.login_personal()
@@ -166,7 +197,31 @@ class GarminClientManager:
                 "Personal API unavailable, continuing with email/password only: %s",
                 personal.reason,
             )
-        unofficial = self.login(allow_interactive_mfa=False)
+        try:
+            unofficial: Any = self.login(allow_interactive_mfa=False)
+        except Exception as exc:  # noqa: BLE001 - same trade-off as above
+            if isinstance(personal, UnavailableBackend):
+                raise  # nothing left to serve from
+
+            def offers(name: str) -> bool:
+                return hasattr(Garmin, name)
+
+            if is_transient(exc):
+                unofficial = ReconnectingEmailBackend(
+                    "unofficial",
+                    exc,
+                    lambda: self.login(allow_interactive_mfa=False),
+                    offers=offers,
+                    clock=self._clock,
+                )
+            else:
+                unofficial = UnavailableBackend(
+                    "unofficial", f"{type(exc).__name__}: {exc}", offers
+                )
+            log.warning(
+                "Garmin email login failed, continuing with the Personal API only: %s",
+                unofficial.reason,
+            )
         log.info("Garmin hybrid backend active (official Personal API + email/password)")
         return HybridBackend(personal=personal, unofficial=unofficial)
 

@@ -25,7 +25,10 @@ from threading import Event, Lock
 from typing import Any
 
 from .errors import (
+    BackendUnavailable,
+    GarminRateLimitError,
     PersonalApiAuthError,
+    PersonalApiError,
     PersonalApiHttpError,
     PersonalApiRateLimitError,
     PersonalApiUnsupported,
@@ -121,16 +124,24 @@ _FATAL_ERRORS = (PersonalApiAuthError,)
 class UnavailableBackend:
     """Stands in for a backend that failed to initialise.
 
-    Used when the Personal API key is expired/revoked: the hybrid keeps serving
+    Used when the API key or the password is rejected: the hybrid keeps serving
     from the other backend instead of refusing to start, and calls that only the
-    missing backend could answer raise a clear, recorded error. Methods the
-    official client never had are left out, so the error of the backend that does
-    have them is not replaced by this one.
+    missing backend could answer raise a clear, recorded error. Methods the missing
+    client never had (``offers``) are left out, so the error of the backend that
+    does have them is not replaced by this one.
     """
 
-    def __init__(self, backend_name: str, reason: str) -> None:
+    supports_derived_metrics = False
+
+    def __init__(
+        self,
+        backend_name: str,
+        reason: str,
+        offers: Callable[[str], bool] = PersonalApiBackend.offers,
+    ) -> None:
         self.backend_name = backend_name
         self.reason = reason
+        self._offers = offers
 
     @property
     def display_name(self) -> None:
@@ -144,11 +155,11 @@ class UnavailableBackend:
         return False
 
     def __getattr__(self, name: str) -> Any:
-        if name.startswith("_") or not PersonalApiBackend.offers(name):
+        if name.startswith("_") or not self._offers(name):
             raise AttributeError(name)
 
         def unavailable(*_args: Any, **_kwargs: Any) -> Any:
-            raise PersonalApiUnsupported(f"{self.backend_name} unavailable: {self.reason}")
+            raise BackendUnavailable(f"{self.backend_name} unavailable: {self.reason}")
 
         return unavailable
 
@@ -164,6 +175,7 @@ class ReconnectingBackend(UnavailableBackend):
     recovery serves a whole parallel snapshot from one backend, and then fall back.
     """
 
+    LABEL = "Personal API"
     INITIAL_COOLDOWN_SECONDS = 30.0
     MAX_COOLDOWN_SECONDS = 900.0
     RATE_LIMIT_COOLDOWN_SECONDS = 300.0
@@ -175,9 +187,10 @@ class ReconnectingBackend(UnavailableBackend):
         error: Exception,
         connect: Callable[[], Any],
         *,
+        offers: Callable[[str], bool] = PersonalApiBackend.offers,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        super().__init__(backend_name, "")
+        super().__init__(backend_name, "", offers)
         self._connect = connect
         self._clock = clock
         self._lock = Lock()
@@ -209,7 +222,7 @@ class ReconnectingBackend(UnavailableBackend):
         if self._backend is not None:
             return getattr(self._backend, name)
         unavailable = super().__getattr__(name)
-        if name in UNOFFICIAL_METHODS:  # the official API cannot answer these anyway
+        if not self._worth_a_login(name):
             return unavailable
 
         def call(*args: Any, **kwargs: Any) -> Any:
@@ -218,6 +231,9 @@ class ReconnectingBackend(UnavailableBackend):
             return fn(*args, **kwargs)
 
         return call
+
+    def _worth_a_login(self, name: str) -> bool:
+        return name not in UNOFFICIAL_METHODS  # the official API cannot answer these
 
     def _reconnected(self) -> Any | None:
         """The real backend, after a login attempt if one is due; None while it is away."""
@@ -242,11 +258,11 @@ class ReconnectingBackend(UnavailableBackend):
             backend = self._connect()
         except Exception as exc:  # noqa: BLE001 - stay degraded, whatever went wrong
             self._schedule_retry(exc)
-            log.warning("Personal API still unavailable: %s", self.reason)
+            log.warning("%s still unavailable: %s", self.LABEL, self.reason)
         else:
             self._backend = backend
             # Same level as the outage, or the log would only ever show the bad half.
-            log.warning("Personal API is available again, using the official backend")
+            log.warning("%s is available again, using both backends", self.LABEL)
         finally:
             with self._lock:
                 attempt, self._attempt = self._attempt, None
@@ -261,12 +277,33 @@ class ReconnectingBackend(UnavailableBackend):
                 self.reason = reason
                 return
             cooldown = self.INITIAL_COOLDOWN_SECONDS * 2 ** min(self._failures, 10)
-            if isinstance(error, PersonalApiRateLimitError):
+            if isinstance(error, (PersonalApiRateLimitError, GarminRateLimitError)):
                 cooldown = max(cooldown, self.RATE_LIMIT_COOLDOWN_SECONDS)
             cooldown = min(cooldown, self.MAX_COOLDOWN_SECONDS)
             self._failures += 1
             self._retry_at = self._clock() + cooldown
             self.reason = f"{reason} (next attempt after {cooldown:.0f}s)"
+
+
+class ReconnectingEmailBackend(ReconnectingBackend):
+    """The same for the email login, with far more patience.
+
+    Each attempt can send the password, and Garmin answers repeated logins with an
+    IP rate limit. Only Garmin-derived metrics are missing in the meantime.
+    """
+
+    LABEL = "Garmin email login"
+    INITIAL_COOLDOWN_SECONDS = 300.0
+    MAX_COOLDOWN_SECONDS = 3600.0
+    RATE_LIMIT_COOLDOWN_SECONDS = 1800.0
+
+    @property
+    def supports_derived_metrics(self) -> bool:
+        # Tools ask this before they look for VO2 Max, so it has to try as well.
+        return self._reconnected() is not None
+
+    def _worth_a_login(self, name: str) -> bool:
+        return True
 
 
 class HybridBackend:
@@ -279,12 +316,13 @@ class HybridBackend:
         self._unofficial = unofficial
 
     @property
-    def personal_outage(self) -> str | None:
-        """Why the official backend is out right now, or None while it is serving."""
-        personal = self._personal
-        if isinstance(personal, UnavailableBackend) and not personal.connected:
-            return personal.reason
-        return None
+    def outages(self) -> dict[str, str]:
+        """``{backend: reason}`` for each backend that is signed out right now."""
+        return {
+            backend.backend_name: backend.reason
+            for backend in (self._personal, self._unofficial)
+            if isinstance(backend, UnavailableBackend) and not backend.connected
+        }
 
     @property
     def supports_derived_metrics(self) -> bool:
@@ -332,6 +370,22 @@ class HybridBackend:
         return _make_router(name, available)
 
 
+def _more_telling(first: Exception | None, second: Exception) -> Exception:
+    """Which of two backends' errors explains why a call got no answer.
+
+    That is the last one, except that a signed-out email login does not explain a
+    failure of the Personal API, and "not in the Personal API" does not explain a
+    missing metric whose own backend is signed out.
+    """
+    official_failed = isinstance(first, PersonalApiError) and isinstance(
+        second, BackendUnavailable
+    )
+    owner_signed_out = isinstance(first, BackendUnavailable) and isinstance(
+        second, PersonalApiUnsupported
+    )
+    return first if official_failed or owner_signed_out else second
+
+
 def _make_router(name: str, available: list[tuple[str, Any]]) -> Any:
     def call(*args: Any, **kwargs: Any) -> Any:
         last_error: Exception | None = None
@@ -341,12 +395,12 @@ def _make_router(name: str, available: list[tuple[str, Any]]) -> Any:
             except _FATAL_ERRORS:
                 raise
             except _FALLBACK_ERRORS as exc:
-                last_error = exc
+                last_error = _more_telling(last_error, exc)
                 if index == len(available) - 1:
                     break
                 log.info("%s unavailable on one backend (%s), trying the other", name, exc)
             except Exception as exc:  # noqa: BLE001 - last resort fallback
-                last_error = exc
+                last_error = _more_telling(last_error, exc)
                 if index == len(available) - 1:
                     break
                 log.info("%s failed (%s), trying the other backend", name, exc)
