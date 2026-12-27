@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
+import pytest
+
 from mcp_garmin_connect.config import Settings
+from mcp_garmin_connect.demo import DemoGarmin
 from mcp_garmin_connect.garmin_client import reset_manager
 from mcp_garmin_connect.tools import (
     get_fitness_age,
     get_hrv_history,
+    get_sleep,
     get_stress,
 )
 
@@ -104,3 +108,102 @@ def test_fitness_age_is_null_when_garmin_does_not_report_one() -> None:
 
     assert result["fitness_age"] is None
     assert result["chronological_age"] == 40
+
+
+# ---------------------------------------------------------------- sleep detail
+
+
+def _local_ms(year: int, month: int, day: int, hour: int, minute: int) -> int:
+    """Garmin's *TimestampLocal: epoch ms with the local offset already added."""
+    return int(datetime(year, month, day, hour, minute, tzinfo=UTC).timestamp() * 1000)
+
+
+class SleepClient:
+    def __init__(self, dto: dict[str, Any]) -> None:
+        self.dto = dto
+
+    def get_sleep_data(self, cdate: str) -> dict[str, Any]:
+        return {"dailySleepDTO": self.dto}
+
+
+SLEEP_FIELDS = (
+    "bedtime_local",
+    "wake_time_local",
+    "deep_minutes",
+    "light_minutes",
+    "rem_minutes",
+    "awake_minutes",
+)
+
+
+def test_sleep_reports_bedtime_wake_time_and_stages(monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+
+    # A machine far from UTC must not shift Garmin's already-local timestamps.
+    monkeypatch.setenv("TZ", "Asia/Jakarta")
+    if hasattr(time, "tzset"):
+        time.tzset()
+    try:
+        _install(
+            SleepClient(
+                {
+                    "sleepTimeSeconds": 25200,
+                    "sleepScores": {"overall": {"value": 80}},
+                    "sleepStartTimestampLocal": _local_ms(2026, 10, 26, 23, 5),
+                    "sleepEndTimestampLocal": _local_ms(2026, 10, 27, 6, 20),
+                    "deepSleepSeconds": 4500,
+                    "lightSleepSeconds": 14700,
+                    "remSleepSeconds": 6000,
+                    "awakeSleepSeconds": 0,
+                }
+            )
+        )
+        result = get_sleep(days=1)
+    finally:
+        monkeypatch.undo()
+        if hasattr(time, "tzset"):
+            time.tzset()
+
+    assert result["daily"][0] == {
+        "date": _day(0),
+        "hours": 7.0,
+        "score": 80,
+        "bedtime_local": "2026-10-26T23:05",
+        "wake_time_local": "2026-10-27T06:20",
+        "deep_minutes": 75.0,
+        "light_minutes": 245.0,
+        "rem_minutes": 100.0,
+        "awake_minutes": 0.0,
+    }
+    assert result["avg_hours"] == 7.0
+    assert result["avg_score"] == 80.0
+
+
+@pytest.mark.parametrize(
+    "dto",
+    [
+        {},
+        {"sleepStartTimestampLocal": None, "deepSleepSeconds": None},
+        {"sleepStartTimestampLocal": "23:05", "sleepEndTimestampLocal": 10**30},
+    ],
+)
+def test_absent_or_unusable_sleep_details_are_null(dto: dict[str, Any]) -> None:
+    _install(SleepClient(dto))
+
+    day = get_sleep(days=1)["daily"][0]
+
+    assert {name: day[name] for name in SLEEP_FIELDS} == dict.fromkeys(SLEEP_FIELDS)
+
+
+def test_demo_sleep_stages_add_up_to_the_sleep_duration() -> None:
+    _install(DemoGarmin())
+
+    for night in get_sleep(days=2)["daily"]:
+        asleep = night["deep_minutes"] + night["light_minutes"] + night["rem_minutes"]
+        assert asleep * 60 == 26700
+        assert night["hours"] == 7.42
+        # In bed = asleep + awake, and the night ends on the day it is filed under.
+        start = datetime.fromisoformat(night["bedtime_local"])
+        end = datetime.fromisoformat(night["wake_time_local"])
+        assert (end - start).total_seconds() / 60 == asleep + night["awake_minutes"]
+        assert end.date().isoformat() == night["date"]

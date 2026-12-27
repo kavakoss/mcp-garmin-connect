@@ -7,7 +7,7 @@ demos — without credentials and without ever touching real health data.
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 
@@ -136,9 +136,19 @@ class DemoGarmin:
         return {"hrvSummary": {"lastNightAvg": 44, "weeklyAvg": 44, "status": "BALANCED"}}
 
     def get_sleep_data(self, cdate: str) -> dict[str, Any]:
+        # Like Garmin: epoch ms with the local offset already added, i.e. local
+        # wall-clock time read as UTC. Asleep 7h25m + awake 20m = 22:20 to 06:05.
+        woke = datetime.fromisoformat(f"{cdate}T06:05").replace(tzinfo=UTC)
+        went_to_bed = woke - timedelta(seconds=26700 + 1200)
         return {
             "dailySleepDTO": {
                 "sleepTimeSeconds": 26700,
+                "sleepStartTimestampLocal": int(went_to_bed.timestamp() * 1000),
+                "sleepEndTimestampLocal": int(woke.timestamp() * 1000),
+                "deepSleepSeconds": 5400,
+                "lightSleepSeconds": 15300,
+                "remSleepSeconds": 6000,
+                "awakeSleepSeconds": 1200,
                 "sleepScores": {"overall": {"value": 82}},
             }
         }

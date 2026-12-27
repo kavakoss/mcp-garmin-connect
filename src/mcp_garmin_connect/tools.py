@@ -7,6 +7,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from pydantic import Field
@@ -521,7 +522,7 @@ def get_sleep(
         int, Field(ge=1, le=MAX_DAYS_HEALTH, description="Lookback window in days.")
     ] = 7,
 ) -> dict[str, Any]:
-    """Sleep duration and sleep scores for the last N days."""
+    """Sleep duration, score, bed/wake time (local) and stage minutes for the last N days."""
     dates = date_range_iso(days)
     errors: ErrorList = []
     daily = []
@@ -537,6 +538,12 @@ def get_sleep(
                 if isinstance(seconds, (int, float))
                 else None,
                 "score": overall.get("value") if isinstance(overall, dict) else None,
+                "bedtime_local": _local_timestamp(dto.get("sleepStartTimestampLocal")),
+                "wake_time_local": _local_timestamp(dto.get("sleepEndTimestampLocal")),
+                "deep_minutes": _seconds_to_minutes(dto.get("deepSleepSeconds")),
+                "light_minutes": _seconds_to_minutes(dto.get("lightSleepSeconds")),
+                "rem_minutes": _seconds_to_minutes(dto.get("remSleepSeconds")),
+                "awake_minutes": _seconds_to_minutes(dto.get("awakeSleepSeconds")),
             }
         )
     valid_hours = [d["hours"] for d in daily if isinstance(d.get("hours"), (int, float))]
@@ -802,6 +809,21 @@ def _seconds_to_minutes(value: Any) -> float | None:
     """Seconds to minutes. Missing stays null, a measured 0 stays 0."""
     seconds = _number(value)
     return round(seconds / 60, 1) if seconds is not None else None
+
+
+def _local_timestamp(value: Any) -> str | None:
+    """Format Garmin's ``*TimestampLocal`` as ``YYYY-MM-DDTHH:MM``.
+
+    Those are epoch milliseconds with the local offset already added, so they are
+    read as UTC; applying the machine's timezone would shift them a second time.
+    """
+    millis = _number(value)
+    if millis is None:
+        return None
+    try:
+        return datetime.fromtimestamp(millis / 1000, tz=UTC).strftime("%Y-%m-%dT%H:%M")
+    except (OverflowError, OSError, ValueError):
+        return None
 
 
 def _number(value: Any) -> float | None:
