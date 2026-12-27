@@ -138,7 +138,8 @@ class Settings:
         if not self.garmin_personal_api_key:
             raise RuntimeError(
                 "GARMIN_PERSONAL_API_KEY is not set. Create a key at "
-                "https://connect.garmin.com/app/settings/personalApiToken and put it in .env. "
+                "https://connect.garmin.com/app/settings/personalApiToken and put it in .env, "
+                "or in the extension settings if you use Claude Desktop. "
                 "See docs/personal-api.md."
             )
         return self.garmin_personal_api_key

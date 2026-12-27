@@ -76,7 +76,13 @@ The extension is for Windows and macOS. On Linux, use the [manual setup](#claude
 4. Paste the API key when Claude Desktop asks for it. It is the only setting, and Claude Desktop stores it as a sensitive value.
 5. Start a new chat and ask "How did I sleep this week?"
 
-If there is no **Extensions** entry in the settings, your organization may have turned extensions off.
+If something does not work:
+
+- **Claude does not see the Garmin tools:** open the extension's settings and check that it is switched on. Some versions leave it off after the installation, even with the key filled in.
+- **You replaced an expired key:** quit Claude Desktop completely and start it again.
+- **The first start is slow:** Claude Desktop downloads Python and the dependencies once. That can take a minute.
+- **The installation fails on Windows on ARM:** some versions could not download uv there. Run `winget install --id=astral-sh.uv -e`, restart Claude Desktop and try again.
+- **There is no Extensions entry in the settings:** your organization may have turned extensions off.
 
 The extension always uses the official API (`GARMIN_AUTH_MODE=personal`). It has no training status, training load, readiness, VO2 Max, race predictions, cycling FTP or personal records. If you need those, use the manual setup instead of the extension, not next to it, so that Claude does not see every tool twice.
 

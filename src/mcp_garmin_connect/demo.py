@@ -207,6 +207,30 @@ class DemoGarmin:
                 }
         return {}
 
+    def get_activity_splits(self, activity_id: int) -> dict[str, Any]:
+        """One lap per kilometre at an even pace, with a heart rate that creeps up."""
+        activity = next((a for a in _DEMO_ACTIVITIES if a["activityId"] == activity_id), None)
+        if activity is None:
+            return {}
+        metres = activity["distance"]
+        lengths = [1000.0] * int(metres // 1000)
+        if metres % 1000 >= 1:
+            lengths.append(metres % 1000)
+        middle = (len(lengths) - 1) / 2
+        return {
+            "lapDTOs": [
+                {
+                    "distance": length,
+                    "duration": activity["duration"] * length / metres,
+                    "averageHR": round(activity["averageHR"] + (index - middle) * 0.9),
+                    "maxHR": activity["maxHR"],
+                    "averageRunCadence": activity["averageRunningCadenceInStepsPerMinute"],
+                    "elevationGain": 4.0,
+                }
+                for index, length in enumerate(lengths)
+            ]
+        }
+
     def get_max_metrics(self, cdate: str) -> list[dict[str, Any]]:
         return [{"generic": {"vo2MaxPreciseValue": 47.0, "vo2MaxValue": 47}, "cycling": {}}]
 

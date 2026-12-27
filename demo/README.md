@@ -33,8 +33,6 @@ One question, one answer. Keep each recording 15–40 s. Prompts that work well 
 
 Expected on screen: the typed prompt → tool calls with JSON args → an answer that quotes the demo numbers. That combination shows that the answer comes from tool calls.
 
-`get_activity_splits` has no demo data yet, so avoid prompts about laps.
-
 ## 2. Recording — opencode
 
 **Automated (VHS).** `demo.tape` is already tuned; rerun or edit it:

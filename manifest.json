@@ -2,7 +2,7 @@
   "manifest_version": "0.4",
   "name": "mcp-garmin-connect",
   "display_name": "Garmin Connect (unofficial)",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Ask Claude about your own Garmin Connect data: sleep, recovery, HRV, stress, activities and training.",
   "long_description": "Gives Claude read access to your own Garmin Connect data through Garmin's official Personal API: sleep, HRV, resting heart rate, stress, Body Battery, weight, SpO2, steps, hydration and activities. It can also save the original file of an activity to your Downloads folder.\n\n**You need a Garmin Personal API key.** Create one at https://connect.garmin.com/app/settings/personalApiToken and copy it right away, because Garmin shows it only once. The key expires after the period you choose there (30, 90, 180 or 365 days). When it does, create a new key and enter it in this extension's settings.\n\nThe server runs on your computer and talks directly to Garmin. The data Claude asks for becomes part of your conversation.\n\nGarmin's Personal API does not provide training load, training readiness, VO2 max, race predictions or personal records, so Claude will report those as not available.\n\nThis is an independent open-source project, not affiliated with or endorsed by Garmin.",
   "author": {
