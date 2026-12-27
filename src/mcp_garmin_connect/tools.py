@@ -594,10 +594,7 @@ def get_sleep(
                 "score": overall.get("value") if isinstance(overall, dict) else None,
                 "bedtime_local": _local_timestamp(dto.get("sleepStartTimestampLocal")),
                 "wake_time_local": _local_timestamp(dto.get("sleepEndTimestampLocal")),
-                "deep_minutes": _seconds_to_minutes(dto.get("deepSleepSeconds")),
-                "light_minutes": _seconds_to_minutes(dto.get("lightSleepSeconds")),
-                "rem_minutes": _seconds_to_minutes(dto.get("remSleepSeconds")),
-                "awake_minutes": _seconds_to_minutes(dto.get("awakeSleepSeconds")),
+                **_sleep_stages(dto),
             }
         )
     valid_hours = [d["hours"] for d in daily if isinstance(d.get("hours"), (int, float))]
@@ -863,6 +860,24 @@ def _seconds_to_minutes(value: Any) -> float | None:
     """Seconds to minutes. Missing stays null, a measured 0 stays 0."""
     seconds = _number(value)
     return round(seconds / 60, 1) if seconds is not None else None
+
+
+def _sleep_stages(dto: dict[str, Any]) -> dict[str, float | None]:
+    """Minutes per sleep stage, all null for a night the watch did not measure.
+
+    A sleep window entered by hand comes back with a duration but 0 in every
+    stage. Time asleep has to be in some stage, so that 0 is not a measurement.
+    """
+    stages = {
+        "deep_minutes": _seconds_to_minutes(dto.get("deepSleepSeconds")),
+        "light_minutes": _seconds_to_minutes(dto.get("lightSleepSeconds")),
+        "rem_minutes": _seconds_to_minutes(dto.get("remSleepSeconds")),
+        "awake_minutes": _seconds_to_minutes(dto.get("awakeSleepSeconds")),
+    }
+    asleep = (stages["deep_minutes"], stages["light_minutes"], stages["rem_minutes"])
+    if _number(dto.get("sleepTimeSeconds")) and not any(asleep):
+        return dict.fromkeys(stages)
+    return stages
 
 
 def _local_timestamp(value: Any) -> str | None:

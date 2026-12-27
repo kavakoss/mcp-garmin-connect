@@ -301,3 +301,43 @@ def test_demo_sleep_stages_add_up_to_the_sleep_duration() -> None:
         end = datetime.fromisoformat(night["wake_time_local"])
         assert (end - start).total_seconds() / 60 == asleep + night["awake_minutes"]
         assert end.date().isoformat() == night["date"]
+
+
+def test_stages_of_a_manually_entered_night_are_null_not_zero() -> None:
+    # Real payload: a sleep window typed in by hand has a duration, yet Garmin
+    # sends 0 for every stage because the watch measured none of them.
+    _install(
+        SleepClient(
+            {
+                "sleepTimeSeconds": 30000,
+                "deepSleepSeconds": 0,
+                "lightSleepSeconds": 0,
+                "remSleepSeconds": 0,
+                "awakeSleepSeconds": 0,
+            }
+        )
+    )
+
+    night = get_sleep(1)["daily"][0]
+
+    assert night["hours"] == 8.33
+    stages = ("deep_minutes", "light_minutes", "rem_minutes", "awake_minutes")
+    assert [night[stage] for stage in stages] == [None] * 4
+
+
+def test_a_measured_night_without_rem_keeps_its_zero() -> None:
+    _install(
+        SleepClient(
+            {
+                "sleepTimeSeconds": 12000,
+                "deepSleepSeconds": 3000,
+                "lightSleepSeconds": 9000,
+                "remSleepSeconds": 0,
+                "awakeSleepSeconds": 0,
+            }
+        )
+    )
+
+    night = get_sleep(1)["daily"][0]
+
+    assert (night["rem_minutes"], night["awake_minutes"]) == (0.0, 0.0)
