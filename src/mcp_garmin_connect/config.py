@@ -72,7 +72,7 @@ class Settings:
     garmin_personal_base_url: str = "https://personal.connectapi.garmin.com"
     garmin_personal_timeout_seconds: float = 20.0
     garmin_personal_max_concurrency: int = 2
-    garmin_personal_batch_days: int = 35
+    garmin_personal_batch_days: int = 28
     garmin_personal_batch_ttl_seconds: int = 900
 
     @classmethod
@@ -127,7 +127,7 @@ class Settings:
                 1, _env_int("GARMIN_PERSONAL_MAX_CONCURRENCY", 2)
             ),
             garmin_personal_batch_days=max(
-                1, _env_int("GARMIN_PERSONAL_BATCH_DAYS", 35)
+                1, _env_int("GARMIN_PERSONAL_BATCH_DAYS", 28)
             ),
             garmin_personal_batch_ttl_seconds=max(
                 0, _env_int("GARMIN_PERSONAL_BATCH_TTL_SECONDS", 900)
