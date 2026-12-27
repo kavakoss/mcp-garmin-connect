@@ -1334,7 +1334,7 @@ def get_hrv_history(
         if isinstance(entry.get("last_night_avg_ms"), (int, float))
     ]
     baseline = round_number(sum(values) / len(values), 1) if values else None
-    latest = values[-1] if values else None
+    latest = values[0] if values else None  # daily is newest-first
     return {
         "period_days": safe_days,
         "days_with_data": len(daily),
