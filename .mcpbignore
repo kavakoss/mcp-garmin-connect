@@ -1,0 +1,17 @@
+# Allowlist for the Claude Desktop extension: ignore everything, then add back only
+# what the server needs. A stray token or .env can then never end up in a bundle.
+/*
+!/manifest.json
+!/icon.png
+!/LICENSE
+!/pyproject.toml
+!/uv.lock
+!/.python-version
+!/desktop
+/desktop/*
+!/desktop/launch.py
+!/src
+__pycache__
+*.pyc
+# hatchling reads the README while uv installs the project.
+!/README.md

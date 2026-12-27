@@ -1,0 +1,192 @@
+{
+  "manifest_version": "0.4",
+  "name": "mcp-garmin-connect",
+  "display_name": "Garmin Connect (unofficial)",
+  "version": "0.4.0",
+  "description": "Ask Claude about your own Garmin Connect data: sleep, recovery, HRV, stress, activities and training.",
+  "long_description": "Gives Claude read access to your own Garmin Connect data through Garmin's official Personal API: sleep, HRV, resting heart rate, stress, Body Battery, weight, SpO2, steps, hydration and activities. It can also save the original file of an activity to your Downloads folder.\n\n**You need a Garmin Personal API key.** Create one at https://connect.garmin.com/app/settings/personalApiToken and copy it right away, because Garmin shows it only once. The key expires after the period you choose there (30, 90, 180 or 365 days). When it does, create a new key and enter it in this extension's settings.\n\nThe server runs on your computer and talks directly to Garmin. The data Claude asks for becomes part of your conversation.\n\nGarmin's Personal API does not provide training load, training readiness, VO2 max, race predictions or personal records, so Claude will report those as not available.\n\nThis is an independent open-source project, not affiliated with or endorsed by Garmin.",
+  "author": {
+    "name": "kavakoss",
+    "url": "https://github.com/kavakoss"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kavakoss/mcp-garmin-connect.git"
+  },
+  "homepage": "https://github.com/kavakoss/mcp-garmin-connect",
+  "documentation": "https://github.com/kavakoss/mcp-garmin-connect#readme",
+  "support": "https://github.com/kavakoss/mcp-garmin-connect/issues",
+  "icon": "icon.png",
+  "server": {
+    "type": "uv",
+    "entry_point": "desktop/launch.py",
+    "mcp_config": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--directory",
+        "${__dirname}",
+        "--frozen",
+        "--no-dev",
+        "desktop/launch.py"
+      ],
+      "env": {
+        "GARMIN_AUTH_MODE": "personal",
+        "GARMIN_PERSONAL_API_KEY": "${user_config.garmin_personal_api_key}",
+        "PYTHON_DOTENV_DISABLED": "1"
+      }
+    }
+  },
+  "tools": [
+    {
+      "name": "get_recovery",
+      "description": "Today's recovery: readiness, HRV, sleep, Body Battery and training status."
+    },
+    {
+      "name": "get_sleep",
+      "description": "Sleep duration and scores for the last days."
+    },
+    {
+      "name": "get_resting_heart_rate",
+      "description": "Daily resting heart rate with 7-day and 30-day averages."
+    },
+    {
+      "name": "get_stress",
+      "description": "Daily stress levels and time spent in each stress range."
+    },
+    {
+      "name": "get_recent_activities",
+      "description": "Recent activities, or those in a date range."
+    },
+    {
+      "name": "get_activity_detail",
+      "description": "Detailed summary of one activity."
+    },
+    {
+      "name": "get_activity_splits",
+      "description": "Pace, heart rate, cadence and elevation per lap of one activity."
+    },
+    {
+      "name": "get_recent_load",
+      "description": "Training volume per sport."
+    },
+    {
+      "name": "get_training_load",
+      "description": "Acute and chronic training load and load focus."
+    },
+    {
+      "name": "get_fitness",
+      "description": "VO2 max, cycling FTP and race predictions."
+    },
+    {
+      "name": "get_zones",
+      "description": "Heart-rate zones and thresholds."
+    },
+    {
+      "name": "get_personal_records",
+      "description": "Personal records."
+    },
+    {
+      "name": "get_running_summary",
+      "description": "Running distance, pace, heart rate, longest and fastest run."
+    },
+    {
+      "name": "get_monthly_running_stats",
+      "description": "Running totals per month."
+    },
+    {
+      "name": "get_health_summary",
+      "description": "Recovery, sleep, resting heart rate and stress in one call."
+    },
+    {
+      "name": "get_hrv_history",
+      "description": "Daily HRV with a baseline."
+    },
+    {
+      "name": "get_body_battery_range",
+      "description": "Daily Body Battery: charged, drained, highest and lowest."
+    },
+    {
+      "name": "get_body_composition",
+      "description": "Weight, and body fat and muscle if the scale reports them."
+    },
+    {
+      "name": "get_spo2",
+      "description": "Daily blood oxygen (SpO2)."
+    },
+    {
+      "name": "get_hydration",
+      "description": "Logged daily fluid intake."
+    },
+    {
+      "name": "get_steps_history",
+      "description": "Daily steps and step goals."
+    },
+    {
+      "name": "get_fitness_age",
+      "description": "Garmin's fitness age for today."
+    },
+    {
+      "name": "download_activity_file",
+      "description": "Save the original recording of one activity (ZIP with the .FIT file) on this computer."
+    },
+    {
+      "name": "get_full_snapshot",
+      "description": "Recovery, sleep, stress, activities, training load, fitness, zones and records in one call."
+    }
+  ],
+  "prompts": [
+    {
+      "name": "recovery_check",
+      "description": "Use Garmin recovery data to decide whether today should be easy or hard.",
+      "text": "Use Garmin tools first. Check recovery, sleep, HRV, body battery, stress, and training load. Then recommend today's training intensity with clear reasoning."
+    },
+    {
+      "name": "weekly_training_review",
+      "description": "Review recent training volume, sport balance, recovery, and risk.",
+      "text": "Use Garmin tools first. Review the last 7-28 days of activities, load, sleep, stress, and recovery. Summarize what improved, what looks risky, and what to do next."
+    },
+    {
+      "name": "activity_analysis",
+      "description": "Analyze one recent workout using its activity details.",
+      "text": "Use get_recent_activities to identify the workout, then get_activity_detail. Analyze execution, intensity, pacing, and recovery implications."
+    },
+    {
+      "name": "race_plan_context",
+      "description": "Gather Garmin context before creating a race or training plan.",
+      "text": "Use Garmin tools first. Pull full snapshot, recent load, fitness, zones, and personal records. Build recommendations from the athlete's current data."
+    }
+  ],
+  "keywords": [
+    "garmin",
+    "fitness",
+    "health",
+    "running",
+    "sleep",
+    "hrv",
+    "recovery",
+    "training"
+  ],
+  "license": "MIT",
+  "privacy_policies": [
+    "https://www.garmin.com/en-US/privacy/connect/policy/"
+  ],
+  "compatibility": {
+    "platforms": [
+      "darwin",
+      "win32"
+    ],
+    "runtimes": {
+      "python": ">=3.11"
+    }
+  },
+  "user_config": {
+    "garmin_personal_api_key": {
+      "type": "string",
+      "title": "Garmin Personal API key",
+      "description": "Create a key at https://connect.garmin.com/app/settings/personalApiToken and paste it here. Garmin shows it only once. Keys expire after 30, 90, 180 or 365 days, depending on what you choose. When yours expires, create a new one, replace it here and restart Claude.",
+      "sensitive": true,
+      "required": true
+    }
+  }
+}
